@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0-beta.3](https://github.com/the-bifrost/dispatcher/compare/v2.0.0-beta.3...v2.1.0-beta.3) (2026-12-06)
+
+
+### Features
+
+* segurança da API, Flow Engine v2, reconexão serial e graduação para v2.0.0 GA ([2d86c12](https://github.com/the-bifrost/dispatcher/commit/2d86c1209cbff128edad7dc94218abd5da393a57))
+
 ## [2.0.0-beta.3](https://github.com/the-bifrost/dispatcher/compare/v2.0.0-beta.2...v2.0.0-beta.3) (2026-12-06)
 
 
