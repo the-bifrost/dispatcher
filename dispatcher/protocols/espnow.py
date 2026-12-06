@@ -9,6 +9,7 @@ import serial_asyncio
 from pydantic import BaseModel
 
 from ..core.event_bus import EventBus
+from ..utils.device import Device
 from .serial import BaseSerialProtocol
 
 _LOGGER = logging.getLogger(__name__)
@@ -22,8 +23,19 @@ class EspNowConfig(BaseModel):
 
 
 class EspNowProtocol(BaseSerialProtocol):
+    """Protocolo ESP-NOW sobre conexão serial."""
+
     def __init__(self, event_bus: EventBus) -> None:
         super().__init__(protocol_name="espnow", event_bus=event_bus)
+
+    def _resolve_dst(self, device: Device) -> str | None:
+        """Resolve o endereço MAC (str não vazia) a partir de device.config['address']."""
+        address = device.config.get("address")
+        if isinstance(address, str):
+            stripped = address.strip()
+            if stripped:
+                return stripped
+        return None
 
 
 async def setup_protocol(

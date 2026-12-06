@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ..core.event_bus import EventBus
 from ..utils.device import Device
 from ..utils.envelope import Envelope, parse_envelope
-from ..utils.events import Events
+from ..utils.events import Events, ProtocolMessageEvent
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,13 +44,18 @@ async def _mqtt_loop(config: MqttConfig, event_bus: EventBus) -> None:
         device: Device | None = data.get("device")
 
         if envelope is None or device is None:
-            _LOGGER.warning("Dados incompletos para roteamento MQTT: %s", data)
+            _LOGGER.warning("Dados incompletos para roteamento MQTT.")
             return
 
-        topic = device.config.get("topic_out")
-        if not isinstance(topic, str) or not topic:
+        raw_topic = device.config.get("topic_out")
+        if not isinstance(raw_topic, str) or not raw_topic.strip():
+            _LOGGER.warning(
+                "Dispositivo '%s' sem 'topic_out' válido em config; mensagem MQTT descartada.",
+                device.id,
+            )
             return
 
+        topic = raw_topic.strip()
         client = active_client
         if client is None:
             _LOGGER.warning(
@@ -59,10 +64,21 @@ async def _mqtt_loop(config: MqttConfig, event_bus: EventBus) -> None:
             )
             return
 
+        serialized = envelope.model_dump_json(exclude={"token"}, exclude_none=True)
         try:
-            await client.publish(topic, envelope.model_dump_json())
+            await client.publish(topic, serialized, retain=False)
         except (aiomqtt.MqttError, OSError) as e:
             _LOGGER.error("Falha ao publicar mensagem MQTT em '%s': %s", topic, e)
+            return
+
+        if envelope.type == "provision":
+            _LOGGER.debug(
+                "Provisionamento publicado via MQTT em '%s' para '%s'",
+                topic,
+                device.id,
+            )
+        else:
+            _LOGGER.debug("Mensagem MQTT publicada em '%s': %s", topic, serialized)
 
     event_bus.subscribe(send_event, handle_outbound)
     try:
@@ -93,7 +109,12 @@ async def _mqtt_loop(config: MqttConfig, event_bus: EventBus) -> None:
                         )
                         envelope = parse_envelope(payload)
                         if envelope is not None:
-                            await event_bus.publish(Events.Protocol.RECEIVED, envelope)
+                            event: ProtocolMessageEvent = {
+                                "envelope": envelope,
+                                "protocol": "mqtt",
+                                "meta": {"topic": str(message.topic)},
+                            }
+                            await event_bus.publish(Events.Protocol.RECEIVED, event)
 
                 _LOGGER.warning(
                     "Stream de mensagens MQTT encerrado (%s:%d). Reconectando em %.1fs...",
