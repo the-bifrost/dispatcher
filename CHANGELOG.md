@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.0-beta.2](https://github.com/the-bifrost/dispatcher/compare/v2.0.0-beta.1...v2.0.0-beta.2) (2026-12-06)
+
+
+### Documentation
+
+* adiciona GEMINI.md adaptado à Bifrost Dispatcher ([e3b0de2](https://github.com/the-bifrost/dispatcher/commit/e3b0de223d0e039e18ea7bcb14417293ff5b6b70))
+* atualiza documentação da V2 e limpa .gitignore ([17aab21](https://github.com/the-bifrost/dispatcher/commit/17aab216c1988983f619fb0bfec0b32f9c46ad9b))
+
 ## [2.0.0-beta.1](https://github.com/the-bifrost/dispatcher/compare/v2.0.0-beta.0...v2.0.0-beta.1) (2026-12-06)
 
 
