@@ -1,7 +1,0 @@
-
-# Handler Libs
-paho-mqtt
-pyserial
-
-# Data Libs
-pydantic
