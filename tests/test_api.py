@@ -26,9 +26,11 @@ def test_register_and_list_devices_hides_token(api_client: TestClient) -> None:
         },
     )
     assert create_resp.status_code == 201
-    created = create_resp.json()["device"]
+    body = create_resp.json()
+    created = body["device"]
     assert created["id"] == "sensor_api"
-    assert created["token"]
+    assert "token" not in created
+    assert isinstance(body["token"], str) and len(body["token"]) == 32
 
     list_resp = api_client.get("/devices")
     assert list_resp.status_code == 200
@@ -71,9 +73,13 @@ def test_post_messages_publishes_to_event_bus(api_client: TestClient, event_bus:
         },
     )
     assert resp.status_code == 200
-    assert resp.json()["status"] == "queued"
+    resp_body = resp.json()
+    assert resp_body["status"] == "queued"
+    assert "token" not in resp_body["envelope"]
     assert len(received) == 1
-    assert received[0].src == "sensor_api"
+    assert received[0]["protocol"] == "api"
+    assert received[0]["meta"] == {"source": "rest"}
+    assert received[0]["envelope"].src == "sensor_api"
 
 
 async def test_put_device_updates_fields_preserves_and_hides_token(

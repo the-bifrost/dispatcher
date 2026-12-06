@@ -18,8 +18,10 @@ def ws_client(api_client: TestClient, event_bus: EventBus) -> Iterator[TestClien
     """Registra os bridges de eventos no EventBus e garante limpeza das conexões WebSocket."""
     bridges = [
         (Events.Device.VALIDATED, make_bridge("message")),
-        (Events.Device.UNKNOWN, make_bridge("unknown")),
         (Events.Device.STATE_CHANGED, make_bridge("state_changed")),
+        (Events.Device.DISCOVERED, make_bridge("device_discovered")),
+        (Events.Device.UNREGISTERED, make_bridge("device_unregistered")),
+        (Events.Device.AUTH_FAILED, make_bridge("auth_failed")),
     ]
     for event_type, callback in bridges:
         event_bus.subscribe(event_type, callback)
@@ -58,7 +60,12 @@ def test_ws_events_broadcasts_message_event(ws_client: TestClient, event_bus: Ev
         type="telemetry",
         payload={"temperature": 24.5},
     )
-    device = Device(id="sensor_sala", protocol="mqtt", config={"topic_out": "bifrost/sala/cmd"})
+    device = Device(
+        id="sensor_sala",
+        protocol="mqtt",
+        config={"topic_out": "bifrost/sala/cmd"},
+        token="sha256:hash-secreto",
+    )
 
     with ws_client.websocket_connect("/events") as ws:
         _publish_on_portal(
@@ -73,28 +80,45 @@ def test_ws_events_broadcasts_message_event(ws_client: TestClient, event_bus: Ev
     assert received["data"]["envelope"]["src"] == "sensor_sala"
     assert received["data"]["envelope"]["type"] == "telemetry"
     assert received["data"]["envelope"]["payload"] == {"temperature": 24.5}
+    assert "token" not in received["data"]["envelope"]
     assert received["data"]["device"]["id"] == "sensor_sala"
     assert received["data"]["device"]["protocol"] == "mqtt"
+    assert "token" not in received["data"]["device"]
 
 
-def test_ws_events_broadcasts_unknown_event(ws_client: TestClient, event_bus: EventBus) -> None:
-    """Verifica broadcast do evento 'unknown' quando Events.Device.UNKNOWN é publicado."""
-    envelope = Envelope(
-        v=1,
-        src="dispositivo_intruso",
-        token="token-invalido",
-        type="telemetry",
-        payload={"humidity": 60},
-    )
+def test_ws_events_broadcasts_onboarding_and_auth_events(
+    ws_client: TestClient, event_bus: EventBus
+) -> None:
+    """Verifica broadcast de device_discovered, device_unregistered e auth_failed."""
+    discovered_payload = {
+        "device_id": "esp_novo",
+        "protocol": "espnow",
+        "suggested_config": {"address": "AA:BB:CC:DD:EE:01"},
+    }
+    unregistered_payload = {
+        "src": "intruso",
+        "protocol": "mqtt",
+        "type": "telemetry",
+        "meta": {"topic": "bifrost/intruso/data"},
+        "ts": 1234.5,
+    }
+    auth_failed_payload = {
+        "src": "sensor_01",
+        "protocol": "mqtt",
+        "reason": "invalid_token",
+        "meta": {"topic": "bifrost/sensor_01/data"},
+        "ts": 1235.0,
+    }
 
     with ws_client.websocket_connect("/events") as ws:
-        _publish_on_portal(ws_client, event_bus, Events.Device.UNKNOWN, envelope)
-        received = ws.receive_json()
+        _publish_on_portal(ws_client, event_bus, Events.Device.DISCOVERED, discovered_payload)
+        assert ws.receive_json() == {"event": "device_discovered", "data": discovered_payload}
 
-    assert received["event"] == "unknown"
-    assert received["data"]["src"] == "dispositivo_intruso"
-    assert received["data"]["type"] == "telemetry"
-    assert received["data"]["payload"] == {"humidity": 60}
+        _publish_on_portal(ws_client, event_bus, Events.Device.UNREGISTERED, unregistered_payload)
+        assert ws.receive_json() == {"event": "device_unregistered", "data": unregistered_payload}
+
+        _publish_on_portal(ws_client, event_bus, Events.Device.AUTH_FAILED, auth_failed_payload)
+        assert ws.receive_json() == {"event": "auth_failed", "data": auth_failed_payload}
 
 
 def test_ws_events_broadcasts_state_changed_event(

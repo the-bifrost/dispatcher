@@ -4,10 +4,9 @@ Diretrizes de engenharia e qualidade de código Python para a **Bifrost Dispatch
 
 ## Contexto do Projeto
 
-* **Arquitetura:** núcleo IoT assíncrono orientado a eventos (`asyncio`) sobre `EventBus` (`dispatcher/core/event_bus.py`), com `DeviceRegistry`, `StateMachine`, `History` (SQLite via `aiosqlite`), `FlowRunner` (`dispatcher/engine/`) e `BifrostAPI` (`FastAPI` + WebSocket).
-* **Injeção de dependências:** evite singletons globais; `EventBus`, `DeviceRegistry`, `StateMachine` e `FlowRunner` devem ser injetados explicitamente.
-* **Protocolos plugáveis:** novos protocolos vivem em `dispatcher/protocols/` e expõem `async def setup_protocol(config_dir: Path, raw_config: dict[str, Any], event_bus: EventBus)`.
-* **Dívidas técnicas conhecidas (não redesenhar sem alinhamento prévio):** fluxo de autenticação/onboarding por token e contrato do campo `dst` em `dispatcher/protocols/serial.py`.
+* **Arquitetura:** núcleo IoT assíncrono orientado a eventos (`asyncio`) sobre `EventBus` (`dispatcher/core/event_bus.py`), com `OnboardingManager`, `DeviceRegistry`, `StateMachine`, `History` (SQLite via `aiosqlite`), `FlowRunner` (`dispatcher/engine/`) e `BifrostAPI` (`FastAPI` + WebSocket).
+* **Injeção de dependências:** evite singletons globais; `EventBus`, `OnboardingManager`, `DeviceRegistry`, `StateMachine`, `History` e `FlowRunner` devem ser injetados explicitamente.
+* **Protocolos plugáveis:** novos protocolos vivem em `dispatcher/protocols/` e expõem `async def setup_protocol(config_dir: Path, raw_config: dict[str, Any], event_bus: EventBus)`. Entradas publicam `ProtocolMessageEvent` (`{envelope, protocol, meta}`) em `protocol.message_received`; saídas seriais resolvem apenas o endereço físico escalar (`device.config["address"]`) em `dst` e serializam com `exclude={"token"}, exclude_none=True`.
 
 ## Princípios Gerais
 

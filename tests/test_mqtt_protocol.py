@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,13 @@ from dispatcher.core.event_bus import EventBus
 from dispatcher.protocols import mqtt as mqtt_mod
 from dispatcher.utils.device import Device
 from dispatcher.utils.envelope import Envelope
-from dispatcher.utils.events import Events
+from dispatcher.utils.events import Events, ProtocolMessageEvent
 
 
 class _FakeMessage:
-    def __init__(self, payload: bytes | str) -> None:
+    def __init__(self, payload: bytes | str, topic: str = "bifrost/sensor_mqtt/data") -> None:
         self.payload = payload
+        self.topic = topic
 
 
 class _FakeMqttClient:
@@ -42,7 +44,7 @@ class _FakeMqttClient:
         self._block_forever = block_forever
         self._on_subscribe = on_subscribe
         self.subscribed_topics: list[str] = []
-        self.published: list[tuple[str, str]] = []
+        self.published: list[tuple[str, str, bool]] = []
 
     async def __aenter__(self) -> _FakeMqttClient:
         if self._enter_error is not None:
@@ -57,10 +59,10 @@ class _FakeMqttClient:
         if self._on_subscribe is not None:
             self._on_subscribe.set()
 
-    async def publish(self, topic: str, payload: str) -> None:
+    async def publish(self, topic: str, payload: str, retain: bool = False) -> None:
         if self._publish_error is not None:
             raise self._publish_error
-        self.published.append((topic, payload))
+        self.published.append((topic, payload, retain))
 
     @property
     def messages(self) -> AsyncIterator[_FakeMessage]:
@@ -94,10 +96,10 @@ async def test_mqtt_topic_in_default_and_inbound_message(
     )
     monkeypatch.setattr(mqtt_mod.aiomqtt, "Client", lambda **kwargs: fake_client)
 
-    received: list[Envelope] = []
+    received: list[ProtocolMessageEvent] = []
 
-    async def on_received(env: Envelope) -> None:
-        received.append(env)
+    async def on_received(event: ProtocolMessageEvent) -> None:
+        received.append(event)
 
     event_bus.subscribe(Events.Protocol.RECEIVED, on_received)
 
@@ -107,8 +109,10 @@ async def test_mqtt_topic_in_default_and_inbound_message(
 
     assert fake_client.subscribed_topics == [mqtt_mod.DEFAULT_TOPIC_IN]
     assert len(received) == 1
-    assert received[0].src == "sensor_mqtt"
-    assert received[0].payload == {"temp": 23.5}
+    assert received[0]["protocol"] == "mqtt"
+    assert received[0]["meta"] == {"topic": "bifrost/sensor_mqtt/data"}
+    assert received[0]["envelope"].src == "sensor_mqtt"
+    assert received[0]["envelope"].payload == {"temp": 23.5}
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -242,3 +246,77 @@ async def test_mqtt_invalid_config_returns_cleanly(
 
     await mqtt_mod.setup_protocol(tmp_path, {"topic_in": ""}, event_bus)
     client_mock.assert_not_called()
+
+
+async def test_mqtt_outbound_sanitizes_token_uses_retain_false_and_hides_provision_log(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    event_bus: EventBus,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    subscribed = asyncio.Event()
+    fake_client = _FakeMqttClient(block_forever=True, on_subscribe=subscribed)
+    monkeypatch.setattr(mqtt_mod.aiomqtt, "Client", lambda **kwargs: fake_client)
+
+    task = asyncio.create_task(mqtt_mod.setup_protocol(tmp_path, {"host": "broker"}, event_bus))
+    await asyncio.wait_for(subscribed.wait(), timeout=2.0)
+
+    secret_token = "mqtt-provision-secret-xyz"
+    device_ok = Device(id="dev_mqtt", protocol="mqtt", config={"topic_out": "bifrost/dev_mqtt/cmd"})
+    device_no_topic = Device(id="dev_no_topic", protocol="mqtt", config={})
+
+    cmd_env = Envelope(
+        v=1,
+        src="api",
+        token="header-token-secreto",
+        dst="dev_mqtt",
+        type="cmd",
+        payload={"on": True},
+    )
+    prov_env = Envelope(
+        v=1,
+        src="dispatcher",
+        dst="dev_mqtt",
+        type="provision",
+        payload={"token": secret_token},
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="dispatcher.protocols.mqtt"):
+        await event_bus.publish(
+            f"{Events.Protocol.SEND_PREFIX}mqtt",
+            {"envelope": cmd_env, "device": device_ok},
+        )
+        await event_bus.publish(
+            f"{Events.Protocol.SEND_PREFIX}mqtt",
+            {"envelope": prov_env, "device": device_ok},
+        )
+        await event_bus.publish(
+            f"{Events.Protocol.SEND_PREFIX}mqtt",
+            {"envelope": cmd_env, "device": device_no_topic},
+        )
+        await event_bus.wait_idle()
+
+    assert len(fake_client.published) == 2
+
+    topic_0, payload_0, retain_0 = fake_client.published[0]
+    assert topic_0 == "bifrost/dev_mqtt/cmd"
+    assert retain_0 is False
+    parsed_0 = json.loads(payload_0)
+    assert "token" not in parsed_0
+    assert parsed_0["payload"] == {"on": True}
+
+    topic_1, payload_1, retain_1 = fake_client.published[1]
+    assert topic_1 == "bifrost/dev_mqtt/cmd"
+    assert retain_1 is False
+    assert json.loads(payload_1)["payload"] == {"token": secret_token}
+
+    # Log de provision não pode vazar payload['token'], e topic_out ausente gera WARNING
+    assert all(secret_token not in record.getMessage() for record in caplog.records)
+    assert any(
+        record.levelno == logging.WARNING and "dev_no_topic" in record.getMessage()
+        for record in caplog.records
+    )
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
