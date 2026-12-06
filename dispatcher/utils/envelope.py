@@ -10,12 +10,12 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class Envelope(BaseModel):
-    """Envelope padrão para mensagens da Bifrost"""
+    """Envelope padrão para mensagens da Bifrost."""
 
-    v: int
+    v: int = 1
     src: str
-    token: str
-    dst: str | dict[str, Any] | None = None
+    token: str | None = None
+    dst: str | int | None = None
     type: str
     ts: float = Field(default_factory=time)
     payload: dict[str, Any] = Field(default_factory=dict)

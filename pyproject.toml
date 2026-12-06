@@ -32,9 +32,6 @@ dependencies = [
     "fastapi",
     "uvicorn",
     "websockets",
-
-    # Segurança
-    "bcrypt",
 ]
 
 [project.optional-dependencies]
