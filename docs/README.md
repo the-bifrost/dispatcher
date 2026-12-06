@@ -1,15 +1,22 @@
+# Documentação da Dispatcher
 
-# Dispatcher Documentation
+Guias para instalar, configurar, desenvolver e operar a **Bifrost Dispatcher**.
 
-Essa documentação busca explicar e demonstrar os passos necessários para rodar e programar o dispatcher da Bifrost.
+## Instalação e Execução
 
-## Instalando o Projeto
+* [Instalação para Desenvolvimento Local](instalando-desenvolvimento.md)
+* [Instalação com Docker Container (GHCR e Build Local)](instalando-container.md)
+* [Scripts Utilitários](../script/README.md)
 
-- [Instalando o Ambiente Virtual do Python]()
-- [Instalando o Projeto para Desenvolvimento Local](/docs/instalando-desenvolvimento.md)
-- [Instalando o Projeto como Docker Container](/docs/instalando-container.md)
+## Configuração
+
+Os arquivos reais de configuração são ignorados pelo Git. Use os modelos na pasta `config/` e na raiz do projeto:
+
+* `config/config.yaml.example` → `config/config.yaml` (API, protocolos MQTT/LoRa/ESP-NOW, nomes dos arquivos de log, banco e automações)
+* `config/logs.yaml.example` → `config/logs.yaml` (opcional; se ausente, usa configuração padrão colorida em nível `INFO`)
+* `config/automations.json.example` → `config/automations.json` (grafo de nós e conexões do Flow Engine)
+* `.env.example` → `.env` (override opcional de variáveis de ambiente via `pydantic-settings`)
 
 ## Hardware
 
-- [Liberando Portas UART no Raspberry Pi 4](habilitando-uart-raspberry.md)
-
+* [Liberando Portas UART no Raspberry Pi 4](habilitando-uart-raspberry.md)

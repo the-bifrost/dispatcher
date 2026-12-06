@@ -1,11 +1,13 @@
 services:
   dispatcher:
-    build: .
+    image: ghcr.io/the-bifrost/dispatcher:beta
     ports:
       - "8000:8000"
     volumes:
       - /dev:/dev
-      - ./dispatcher:/app/dispatcher
       - ./config:/app/config
-      - ./logs:/app/logs
+      - bifrost-data:/app/data
     restart: unless-stopped
+
+volumes:
+  bifrost-data:

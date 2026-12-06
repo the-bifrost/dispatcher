@@ -1,63 +1,53 @@
-# Instalando e Desenvolvendo a Dispatcher em modo Docker Container
+# Instalação com Docker Container
 
-## Instalação do Projeto
+A **Bifrost Dispatcher** publica imagens multi-arquitetura (`linux/amd64` e `linux/arm64`, compatível com Raspberry Pi) no **GitHub Container Registry (GHCR)**:
 
-Clone o repositório da Dispatcher no seu Raspberry.
+* Pré-release (beta atual): `ghcr.io/the-bifrost/dispatcher:beta` (ou versão fixa como `:2.0.0-beta.1`)
+* Estável (a partir da `v2.0.0`): `ghcr.io/the-bifrost/dispatcher:latest`
 
-```bash
-git clone https://github.com/the-bifrost/dispatcher.git
-```
+## Pré-requisitos
 
-Entre no diretório raiz do projeto
-
-```bash
-cd dispatcher
-```
-
-Tendo o projeto clonado, garanta que:
-
-- O ambiente virtual do python está instalado e ativo.
-- Você tem o docker instalado no sistema.
-- As configurações do projeto, em `config/` estão corretas.
-
-Garanta que existe um arquivo docker-compose.yaml na raiz do seu projeto
-
-```yaml
-services:
-  bifrost:
-    build: .
-    volumes:
-      - /dev:/dev
-      - ./dispatcher:/app/dispatcher
-      - ./config:/app/config
-      - ./logs:/app/logs
-    restart: unless-stopped
-```
-
-Após isso, faça o build do container:
+* Docker e Docker Compose instalados (veja [script/install-docker.sh](../script/install-docker.sh) se estiver em um Raspberry Pi / Debian).
+* Arquivos de configuração criados em `config/` a partir dos `.example`:
 
 ```bash
-docker compose build
+cp config/config.yaml.example config/config.yaml
+cp config/logs.yaml.example config/logs.yaml
+cp config/automations.json.example config/automations.json
 ```
 
-E rode o projeto com
+## 1. Rodando em produção (imagem do GHCR)
+
+Copie o exemplo de compose:
 
 ```bash
+cp docker-compose.example docker-compose.yml
+```
+
+Suba o container:
+
+```bash
+docker compose pull
 docker compose up -d
 ```
 
----
+Os dados persistentes (SQLite `devices.db`) ficam salvos no volume `bifrost-data` montado em `/app/data`, enquanto `./config` é montado em `/app/config` como somente leitura (remova `:ro` se quiser editar `automations.json` via `POST /automations`).
 
-## Desenvolvendo com o Container
-
-Sempre que realizar alguma modificação no código ou nas configurações do projeto, só é necessário restartar o container:
+Para atualizar para uma nova versão:
 
 ```bash
-docker compose restart
+docker compose pull
+docker compose up -d
 ```
 
-Porém, caso for feita alguma alteração de bibliotecas do python, ou de packages linux, é necessário rebuildar o projeto.
+## 2. Desenvolvendo com build local
+
+Para buildar a imagem localmente e montar o código-fonte `./dispatcher` no container:
 
 ```bash
-docker compose build
+cp docker-compose.override.example docker-compose.override.yml
+docker compose up -d --build
 ```
+
+* Após alterações em código Python ou configurações: `docker compose restart`
+* Após alterações em dependências (`pyproject.toml`) ou pacotes de sistema (`Dockerfile`): `docker compose up -d --build`
