@@ -1,11 +1,27 @@
 {
-  "nodes": [
-    { "id": "n1", "type": "input", "config": { "device_id": "sensor_cozinha" } },
-    { "id": "n2", "type": "filter", "config": { "field": "temperature", "op": "gt", "value": 30 } },
-    { "id": "n3", "type": "output", "config": { "device_id": "ac_sala" } }
-  ],
-  "wires": [
-    { "from": "n1", "to": "n2" },
-    { "from": "n2", "to": "n3" }
+  "flows": [
+    {
+      "id": "controle-temperatura",
+      "name": "Controle de Temperatura Cozinha -> Sala",
+      "enabled": true,
+      "nodes": [
+        { "id": "n1", "type": "input", "config": { "device_id": "sensor_cozinha" } },
+        { "id": "n2", "type": "filter", "config": { "field": "temperature", "op": "gt", "value": 30 } },
+        {
+          "id": "n3",
+          "type": "transform",
+          "config": {
+            "set": { "command": "cool" },
+            "expressions": { "temperature_f": "round(temperature * 9 / 5 + 32, 1)" }
+          }
+        },
+        { "id": "n4", "type": "output", "config": { "device_id": "ac_sala" } }
+      ],
+      "wires": [
+        { "from": "n1", "to": "n2" },
+        { "from": "n2", "to": "n3" },
+        { "from": "n3", "to": "n4" }
+      ]
+    }
   ]
 }
