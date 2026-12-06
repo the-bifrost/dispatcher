@@ -18,6 +18,7 @@ from .core.api import BifrostAPI
 from .core.device_registry import DeviceRegistry
 from .core.event_bus import EventBus
 from .core.history import History
+from .core.onboarding import OnboardingManager
 from .core.state_machine import StateMachine
 from .engine.flow_runner import FlowRunner
 from .settings import Settings
@@ -156,8 +157,9 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
     # Inicializa o banco de dados SQLite
     await initialize_db(db_path=db_path)
 
-    # Inicializa o registro de dispositivos
-    registry = DeviceRegistry(db_path, event_bus)
+    # Inicializa o gerenciador de onboarding e o registro de dispositivos
+    onboarding = OnboardingManager()
+    registry = DeviceRegistry(db_path, event_bus, onboarding=onboarding)
 
     # Inicializa a state machine e restaura o último estado conhecido de cada dispositivo
     state_machine = StateMachine(db_path, event_bus)
@@ -180,6 +182,7 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
         flow_runner=flow_runner,
         event_bus=event_bus,
         history=history,
+        onboarding=onboarding,
     )
     await api.start()
 

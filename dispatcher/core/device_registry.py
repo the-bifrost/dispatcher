@@ -9,20 +9,26 @@ import aiosqlite
 from pydantic import ValidationError
 
 from ..core.event_bus import EventBus
+from ..core.onboarding import OnboardingManager
 from ..utils.device import Device
-from ..utils.envelope import Envelope
-from ..utils.events import Events
+from ..utils.events import Events, ProtocolMessageEvent
 from ..utils.token import hash_token, verify_token
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class DeviceRegistry:
-    def __init__(self, db_path: Path, event_bus: EventBus) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        event_bus: EventBus,
+        onboarding: OnboardingManager | None = None,
+    ) -> None:
         _LOGGER.info("Inicializando o DeviceRegistry")
 
         self.db_path = db_path
         self.event_bus = event_bus
+        self.onboarding = onboarding
 
         # Inscreve-se para ouvir mensagens brutas dos protocolos
         self.event_bus.subscribe(Events.Protocol.RECEIVED, self.handle_protocol_message)
@@ -55,24 +61,87 @@ class DeviceRegistry:
                         return None
         return None
 
-    async def handle_protocol_message(self, envelope: Envelope) -> None:
-        """Calback acionado pelo EventBus, recebe envelope, consulta o banco, publica resultado."""
+    async def handle_protocol_message(self, event: ProtocolMessageEvent) -> None:
+        """Valida dispositivo e token a partir de ProtocolMessageEvent e publica resultado."""
+        envelope = event["envelope"]
+        protocol = event["protocol"]
+        meta = dict(event.get("meta", {}))
         sender_id = envelope.src
         device = await self.get_device(sender_id)
 
-        if not device:
-            _LOGGER.warning("Dispositivo não registrado no DB: %s", sender_id)
-            await self.event_bus.publish(Events.Device.UNKNOWN, envelope)
+        if device is None:
+            if (
+                envelope.type == "hello"
+                and self.onboarding is not None
+                and self.onboarding.is_pairing_active()
+            ):
+                pending = self.onboarding.register_candidate(
+                    device_id=sender_id,
+                    protocol=protocol,
+                    payload=dict(envelope.payload),
+                    meta=meta,
+                )
+                if pending is not None:
+                    _LOGGER.info("Dispositivo pendente descoberto: %s (%s)", sender_id, protocol)
+                    await self.event_bus.publish(
+                        Events.Device.DISCOVERED, pending.model_dump(mode="json")
+                    )
+                return
+
+            _LOGGER.warning(
+                "Dispositivo não registrado no DB: %s (protocolo=%s)", sender_id, protocol
+            )
+            await self.event_bus.publish(
+                Events.Device.UNREGISTERED,
+                {
+                    "src": sender_id,
+                    "protocol": protocol,
+                    "type": envelope.type,
+                    "meta": meta,
+                    "ts": envelope.ts,
+                },
+            )
             return
 
-        if device.token and not verify_token(envelope.token, device.token):
-            _LOGGER.error("Falha de Autenticação: Token Inválido para %s", sender_id)
-            await self.event_bus.publish(Events.Device.UNKNOWN, envelope)
-            return
+        if device.token:
+            if not envelope.token:
+                _LOGGER.warning("Falha de Autenticação (token ausente) para %s", sender_id)
+                await self.event_bus.publish(
+                    Events.Device.AUTH_FAILED,
+                    {
+                        "src": sender_id,
+                        "protocol": protocol,
+                        "reason": "missing_token",
+                        "meta": meta,
+                        "ts": envelope.ts,
+                    },
+                )
+                return
 
+            if not verify_token(envelope.token, device.token):
+                _LOGGER.error("Falha de Autenticação (token inválido) para %s", sender_id)
+                await self.event_bus.publish(
+                    Events.Device.AUTH_FAILED,
+                    {
+                        "src": sender_id,
+                        "protocol": protocol,
+                        "reason": "invalid_token",
+                        "meta": meta,
+                        "ts": envelope.ts,
+                    },
+                )
+                return
+
+        sanitized = envelope.model_copy(update={"token": None})
         _LOGGER.debug("Dispositivo autenticado com sucesso: %s", sender_id)
         await self.event_bus.publish(
-            Events.Device.VALIDATED, {"envelope": envelope, "device": device}
+            Events.Device.VALIDATED,
+            {
+                "envelope": sanitized,
+                "device": device,
+                "protocol": protocol,
+                "meta": meta,
+            },
         )
 
     async def add_device(
