@@ -3,6 +3,7 @@
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from ..core.device_registry import DeviceRegistry
 from ..core.event_bus import EventBus
@@ -14,18 +15,18 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class FlowRunner:
-    def __init__(self, flows_path: Path, registry: DeviceRegistry, event_bus: EventBus):
+    def __init__(self, flows_path: Path, registry: DeviceRegistry, event_bus: EventBus) -> None:
         self.flows_path = flows_path
         self.registry = registry
         self._nodes: dict[str, Node] = {}
         self._input_nodes: list[InputNode] = []
         self.event_bus = event_bus
 
-    async def start(self):
+    async def start(self) -> None:
         """Carrega o automations.json e conecta os nós pela primeira vez."""
         await self.reload()
 
-    async def reload(self):
+    async def reload(self) -> None:
         """Recarrega o flow a partir do disco, substituindo o anterior sem derrubar a Bifrost."""
         self._teardown()
 
@@ -46,7 +47,7 @@ class FlowRunner:
             len(data.get("wires", [])),
         )
 
-    def _teardown(self):
+    def _teardown(self) -> None:
         """Desinscreve os InputNodes ativos antes de recarregar."""
         for node in self._input_nodes:
             self.event_bus.unsubscribe(Events.Device.VALIDATED, node.on_event)
@@ -54,7 +55,7 @@ class FlowRunner:
         self._nodes = {}
         self._input_nodes = []
 
-    def _build(self, data: dict):
+    def _build(self, data: dict[str, Any]) -> None:
         for node_cfg in data.get("nodes", []):
             node_type = node_cfg.get("type")
             node_id = node_cfg.get("id")
@@ -62,11 +63,11 @@ class FlowRunner:
 
             node_class = NODE_REGISTRY.get(node_type)
 
-            if not node_class:
+            if not node_class or not isinstance(node_id, str):
                 _LOGGER.warning("Tipo de nó desconhecido: %s (id=%s)", node_type, node_id)
                 continue
 
-            self._nodes[node_id] = node_class(node_id, config, self.registry)
+            self._nodes[node_id] = node_class(node_id, config, self.registry, self.event_bus)
 
         for wire in data.get("wires", []):
             source = self._nodes.get(wire.get("from"))
@@ -83,14 +84,15 @@ class FlowRunner:
                 self.event_bus.subscribe(Events.Device.VALIDATED, node.on_event)
                 self._input_nodes.append(node)
 
-    async def save_and_reload(self, data: dict):
+    async def save_and_reload(self, data: dict[str, Any]) -> None:
         """Salva o novo flow no disco e recarrega o runner."""
         self.flows_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         await self.reload()
 
-    def get_flow(self) -> dict:
+    def get_flow(self) -> dict[str, Any]:
         """Retorna o conteúdo atual de automations.json."""
         if not self.flows_path.exists():
             return {"nodes": [], "wires": []}
 
-        return json.loads(self.flows_path.read_text(encoding="utf-8"))
+        loaded: dict[str, Any] = json.loads(self.flows_path.read_text(encoding="utf-8"))
+        return loaded

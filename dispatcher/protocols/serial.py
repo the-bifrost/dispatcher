@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import cast
+from typing import Any, cast
 
 from ..core.event_bus import EventBus
 from ..utils.device import Device
@@ -15,13 +15,13 @@ _LOGGER = logging.getLogger(__name__)
 class BaseSerialProtocol(asyncio.Protocol):
     """Classe base para qualquer protocolo serial na Bifrost."""
 
-    def __init__(self, protocol_name: str, event_bus: EventBus):
+    def __init__(self, protocol_name: str, event_bus: EventBus) -> None:
         self.protocol_name = protocol_name
         self.transport: asyncio.Transport | None = None
         self._buffer = b""
         self.event_bus = event_bus
 
-    def connection_made(self, transport) -> None:
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Salva a conexão e registra callbacks, caso a conexão for bem sucedida."""
         self.transport = cast(asyncio.Transport, transport)
         _LOGGER.info(
@@ -51,9 +51,7 @@ class BaseSerialProtocol(asyncio.Protocol):
                     envelope = parse_envelope(decoded_line)
 
                     if envelope:
-                        asyncio.create_task(
-                            self.event_bus.publish(Events.Protocol.RECEIVED, envelope)
-                        )
+                        self.event_bus.publish_soon(Events.Protocol.RECEIVED, envelope)
 
                     else:
                         _LOGGER.warning(
@@ -62,7 +60,7 @@ class BaseSerialProtocol(asyncio.Protocol):
                             decoded_line,
                         )
 
-    async def handle_event(self, data: dict):
+    async def handle_event(self, data: dict[str, Any]) -> None:
         """Recebe dados do EventBus e envia para a Serial."""
 
         envelope: Envelope | None = data.get("envelope")
@@ -72,10 +70,10 @@ class BaseSerialProtocol(asyncio.Protocol):
             _LOGGER.warning("Dados incompletos para roteamento: %s", data)
             return
 
-        envelope.dst = device.config
+        outbound = envelope.model_copy(update={"dst": device.config})
 
         if self.transport:
-            message = envelope.model_dump_json() + "\n"
+            message = outbound.model_dump_json() + "\n"
             self.transport.write(message.encode())
             _LOGGER.debug("[%s] Enviado via serial: %s", self.protocol_name, message.strip())
 

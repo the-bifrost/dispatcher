@@ -3,32 +3,34 @@
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
+
+EventCallback = Callable[[Any], Awaitable[None]]
 
 
 class EventBus:
     """Barramento de Eventos para ouvir e publicar em tópicos, de forma assíncrona."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Cria uma instância do EventBus e inicializa o dict de inscrições e rastreio de tasks"""
-        self._listeners: dict[str, list[Callable]] = defaultdict(list)
-        self._background_tasks: set[asyncio.Task] = set()
+        self._listeners: dict[str, list[EventCallback]] = defaultdict(list)
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
-    def _get_callback_name(self, callback: Callable) -> str:
+    def _get_callback_name(self, callback: EventCallback) -> str:
         """Obtém o nome do callback com segurança, evitando AttributeError se não tiver __name__."""
         return getattr(callback, "__name__", str(callback))
 
-    def subscribe(self, event_type: str, callback: Callable):
+    def subscribe(self, event_type: str, callback: EventCallback) -> None:
         """Registra um callback para escutar um tipo de evento."""
         self._listeners[event_type].append(callback)
         _LOGGER.info(
             "Callback %s inscrito no evento '%s'", self._get_callback_name(callback), event_type
         )
 
-    def unsubscribe(self, event_type: str, callback: Callable):
+    def unsubscribe(self, event_type: str, callback: EventCallback) -> None:
         """Remove um callback previamente registrado para um tipo de evento."""
         try:
             self._listeners[event_type].remove(callback)
@@ -54,7 +56,7 @@ class EventBus:
             _LOGGER.debug("Nenhum ouvinte para o evento '%s'", event_type)
             return
 
-        for callback in listeners:
+        for callback in list(listeners):
             task = asyncio.create_task(self._run_callback(callback, event_type, data))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
@@ -68,18 +70,19 @@ class EventBus:
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
-    async def wait_idle(self):
+    async def wait_idle(self) -> None:
         """Aguarda a conclusão das tasks em background."""
-        if self._background_tasks:
-            await asyncio.gather(*self._background_tasks, return_exceptions=True)
+        while self._background_tasks:
+            pending = list(self._background_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
 
-    async def _run_callback(self, callback: Callable, event_type: str, data: Any) -> None:
+    async def _run_callback(self, callback: EventCallback, event_type: str, data: Any) -> None:
         """Executa um callback isolado, registrando erros sem afetar outros ouvintes."""
         try:
             await callback(data)
         except Exception:
             _LOGGER.exception(
                 "Erro isolado no callback '%s' para evento '%s'",
-                callback.__name__,
+                self._get_callback_name(callback),
                 event_type,
             )

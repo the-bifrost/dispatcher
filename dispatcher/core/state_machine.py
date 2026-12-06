@@ -3,6 +3,7 @@
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 
@@ -15,9 +16,9 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class StateMachine:
-    def __init__(self, db_path: Path, event_bus: EventBus):
+    def __init__(self, db_path: Path, event_bus: EventBus) -> None:
         self.db_path = db_path
-        self._states: dict[str, dict] = {}
+        self._states: dict[str, dict[str, Any]] = {}
         self.event_bus = event_bus
 
         # Atualiza o estado sempre que uma mensagem validada chega
@@ -25,7 +26,7 @@ class StateMachine:
 
         _LOGGER.info("StateMachine inicializada.")
 
-    async def restore(self):
+    async def restore(self) -> None:
         """Carrega do SQLite o último estado conhecido de cada dispositivo."""
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
@@ -41,7 +42,7 @@ class StateMachine:
 
         _LOGGER.info("Estado restaurado para %d dispositivo(s)", len(self._states))
 
-    async def handle_validated(self, data: dict):
+    async def handle_validated(self, data: dict[str, Any]) -> None:
         """Callback do EventBus: atualiza o estado a partir de uma mensagem validada."""
         envelope: Envelope | None = data.get("envelope")
         device: Device | None = data.get("device")
@@ -52,11 +53,13 @@ class StateMachine:
 
         await self.set_state(device.id, envelope.type, envelope.payload)
 
-    async def set_state(self, device_id: str, state: str, attributes: dict | None = None):
+    async def set_state(
+        self, device_id: str, state: str, attributes: dict[str, Any] | None = None
+    ) -> None:
         """Atualiza o estado em memória, persiste no SQLite e dispara STATE_CHANGED."""
         attributes = attributes or {}
         old_state = self._states.get(device_id)
-        new_state = {"state": state, "attributes": attributes}
+        new_state: dict[str, Any] = {"state": state, "attributes": attributes}
         self._states[device_id] = new_state
 
         async with aiosqlite.connect(self.db_path) as db:
@@ -82,10 +85,10 @@ class StateMachine:
             },
         )
 
-    def get_state(self, device_id: str) -> dict | None:
+    def get_state(self, device_id: str) -> dict[str, Any] | None:
         """Retorna o último estado conhecido de um dispositivo (em memória)."""
         return self._states.get(device_id)
 
-    def get_all_states(self) -> dict[str, dict]:
+    def get_all_states(self) -> dict[str, dict[str, Any]]:
         """Retorna o último estado conhecido de todos os dispositivos."""
         return dict(self._states)

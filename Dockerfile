@@ -1,5 +1,5 @@
-#  ___ _  __            _   
-# | _ |_)/ _|_ _ ___ __| |_ 
+#  ___ _  __            _
+# | _ |_)/ _|_ _ ___ __| |_
 # | _ \ |  _| '_/ _ (_-<  _|
 # |___/_|_| |_| \___/__/\__|
 #
@@ -31,4 +31,4 @@ COPY config/ ./config/
 
 # Comando para iniciar o Dispatcher
 ENTRYPOINT ["python", "-m", "dispatcher"]
-CMD ["--config", "config/"]
+CMD ["--config", "config/", "--data", "data/"]

@@ -3,6 +3,7 @@
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 from pydantic import ValidationError
@@ -17,7 +18,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class DeviceRegistry:
-    def __init__(self, db_path: Path, event_bus: EventBus):
+    def __init__(self, db_path: Path, event_bus: EventBus) -> None:
         _LOGGER.info("Inicializando o DeviceRegistry")
 
         self.db_path = db_path
@@ -36,7 +37,7 @@ class DeviceRegistry:
             async with db.execute("SELECT * FROM devices WHERE id = ?", (device_id,)) as cursor:
                 row = await cursor.fetchone()
                 if row:
-                    data = dict(row)
+                    data: dict[str, Any] = dict(row)
 
                     if "config" in data and isinstance(data["config"], str):
                         try:
@@ -54,7 +55,7 @@ class DeviceRegistry:
                         return None
         return None
 
-    async def handle_protocol_message(self, envelope: Envelope):
+    async def handle_protocol_message(self, envelope: Envelope) -> None:
         """Calback acionado pelo EventBus, recebe envelope, consulta o banco, publica resultado."""
         sender_id = envelope.src
         device = await self.get_device(sender_id)
@@ -75,8 +76,8 @@ class DeviceRegistry:
         )
 
     async def add_device(
-        self, device_id: str, protocol: str, config: dict, token: str | None = None
-    ):
+        self, device_id: str, protocol: str, config: dict[str, Any], token: str | None = None
+    ) -> None:
         """Adiciona Dispositivos Dinamicamente."""
 
         hashed_token = hash_token(token) if token else None

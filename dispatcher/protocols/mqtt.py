@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from pathlib import Path
+from typing import Any
 
 import aiomqtt
 from pydantic import BaseModel, ValidationError
@@ -22,7 +23,7 @@ class MqttConfig(BaseModel):
     password: str | None = None
 
 
-async def setup_protocol(config_dir: Path, raw_config: dict, event_bus: EventBus):
+async def setup_protocol(config_dir: Path, raw_config: dict[str, Any], event_bus: EventBus) -> None:
     """Setup do protocolo MQTT."""
     try:
         config = MqttConfig(**raw_config)
@@ -30,7 +31,7 @@ async def setup_protocol(config_dir: Path, raw_config: dict, event_bus: EventBus
         _LOGGER.error("Configuração MQTT inválida: %s", e)
         return
 
-    async def mqtt_loop():
+    async def mqtt_loop() -> None:
         """Loop principal de conexão e escuta MQTT."""
         async with aiomqtt.Client(
             hostname=config.host,
@@ -41,7 +42,7 @@ async def setup_protocol(config_dir: Path, raw_config: dict, event_bus: EventBus
             _LOGGER.info("Conectado ao Broker MQTT: %s", config.host)
 
             # --- SAÍDA: Escutar o EventBus para enviar ao MQTT ---
-            async def handle_outbound(data: dict):
+            async def handle_outbound(data: dict[str, Any]) -> None:
                 envelope: Envelope | None = data.get("envelope")
                 device: Device | None = data.get("device")
 
@@ -62,7 +63,12 @@ async def setup_protocol(config_dir: Path, raw_config: dict, event_bus: EventBus
             await client.subscribe("bifrost/+/data")  # Ex: bifrost/sensor01/data
 
             async for message in client.messages:
-                payload = message.payload.decode()
+                raw_payload = message.payload
+                payload = (
+                    raw_payload.decode()
+                    if isinstance(raw_payload, bytes | bytearray)
+                    else str(raw_payload)
+                )
                 envelope = parse_envelope(payload)
                 if envelope:
                     await event_bus.publish(Events.Protocol.RECEIVED, envelope)

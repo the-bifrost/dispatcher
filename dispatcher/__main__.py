@@ -23,7 +23,7 @@ logging.basicConfig(
 _LOGGER = logging.getLogger(__name__)
 
 
-def setup_logging(path: Path):
+def setup_logging(path: Path) -> None:
     """Carrega a configuração dos logs do sistema."""
     if not path.is_file():
         _LOGGER.warning(

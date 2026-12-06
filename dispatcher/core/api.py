@@ -4,6 +4,9 @@ import asyncio
 import json
 import logging
 import sqlite3
+from collections.abc import Awaitable, Callable
+from importlib.metadata import PackageNotFoundError, version
+from typing import Any
 
 import aiosqlite
 import uvicorn
@@ -22,7 +25,14 @@ from ..utils.token import generate_token
 _LOGGER = logging.getLogger(__name__)
 
 
-app = FastAPI(title="Bifrost API", version="2.3.0")
+def _get_version() -> str:
+    try:
+        return version("dispatcher")
+    except PackageNotFoundError:
+        return "0.0.0-dev"
+
+
+app = FastAPI(title="Bifrost API", version=_get_version())
 
 app.add_middleware(
     CORSMiddleware,
@@ -35,12 +45,12 @@ app.add_middleware(
 
 # --- Rotas da API ---
 @app.get("/")
-async def root():
+async def root() -> dict[str, str]:
     return {"status": "online", "system": "Bifrost Dispatcher"}
 
 
 @app.get("/devices")
-async def get_devices(request: Request):
+async def get_devices(request: Request) -> list[dict[str, Any]]:
     """Lista dispositivos usando a instância do registry injetada no app.state."""
     registry: DeviceRegistry = request.app.state.registry
 
@@ -51,10 +61,10 @@ async def get_devices(request: Request):
             async with db.execute("SELECT * FROM devices") as cursor:
                 rows = await cursor.fetchall()
 
-                results = []
+                results: list[dict[str, Any]] = []
 
                 for row in rows:
-                    item = dict(row)
+                    item: dict[str, Any] = dict(row)
 
                     if item.get("config"):
                         try:
@@ -62,14 +72,7 @@ async def get_devices(request: Request):
                         except json.JSONDecodeError:
                             _LOGGER.warning("Configuração JSON inválida ignorada")
 
-                    if hasattr(item, "get") and item.get("token"):
-                        try:
-                            item.pop("token", None)
-                        except AttributeError as e:
-                            _LOGGER.warning(
-                                "Falha ao remover token. Formato do dado inválido: %s",
-                                e,
-                            )
+                    item.pop("token", None)
                     results.append(item)
                 return results
     except sqlite3.Error as e:
@@ -78,19 +81,21 @@ async def get_devices(request: Request):
 
 
 @app.post("/devices", status_code=201)
-async def register_new_device(request: Request, device: Device):
+async def register_new_device(request: Request, device: Device) -> dict[str, Any]:
     """Cadastra um novo dispositivo no banco de dados."""
     registry: DeviceRegistry = request.app.state.registry
 
     if not device.token:
         device.token = generate_token()
 
+    token_str = device.token.decode("utf-8") if isinstance(device.token, bytes) else device.token
+
     try:
         await registry.add_device(
             device_id=device.id,
             protocol=device.protocol,
             config=device.config,
-            token=device.token,
+            token=token_str,
         )
 
         _LOGGER.info("Novo dispositivo cadastrado via API: %s", device.id)
@@ -103,7 +108,7 @@ async def register_new_device(request: Request, device: Device):
 
 
 @app.post("/messages")
-async def send_message(envelope: Envelope, request: Request):
+async def send_message(envelope: Envelope, request: Request) -> dict[str, Any]:
     """Injeta comandos no barramento."""
     event_bus: EventBus = request.app.state.event_bus
 
@@ -116,14 +121,14 @@ async def send_message(envelope: Envelope, request: Request):
 
 
 @app.get("/states")
-async def get_states(request: Request):
+async def get_states(request: Request) -> dict[str, dict[str, Any]]:
     """Retorna o último estado conhecido de todos os dispositivos."""
     state_machine: StateMachine = request.app.state.state_machine
     return state_machine.get_all_states()
 
 
 @app.get("/states/{device_id}")
-async def get_device_state(device_id: str, request: Request):
+async def get_device_state(device_id: str, request: Request) -> dict[str, Any]:
     """Retorna o último estado conhecido de um dispositivo."""
     state_machine: StateMachine = request.app.state.state_machine
     state = state_machine.get_state(device_id)
@@ -138,14 +143,14 @@ async def get_device_state(device_id: str, request: Request):
 
 
 @app.get("/automations")
-async def get_automations(request: Request):
+async def get_automations(request: Request) -> dict[str, Any]:
     """Retorna o flow de automações atualmente carregado."""
     flow_runner: FlowRunner = request.app.state.flow_runner
     return flow_runner.get_flow()
 
 
 @app.post("/automations")
-async def update_automations(flow: dict, request: Request):
+async def update_automations(flow: dict[str, Any], request: Request) -> dict[str, Any]:
     """Salva um novo flow de automações e recarrega o engine sem reiniciar a Bifrost."""
     flow_runner: FlowRunner = request.app.state.flow_runner
 
@@ -160,18 +165,19 @@ async def update_automations(flow: dict, request: Request):
 
 # --- Websocket e Bridge ---
 class ConnectionManager:
-    def __init__(self):
+    def __init__(self) -> None:
         self.active_connections: list[WebSocket] = []
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, websocket: WebSocket) -> None:
         await websocket.accept()
         self.active_connections.append(websocket)
 
-    def disconnect(self, websocket: WebSocket):
-        self.active_connections.remove(websocket)
+    def disconnect(self, websocket: WebSocket) -> None:
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
 
-    async def broadcast(self, message: str):
-        for connection in self.active_connections:
+    async def broadcast(self, message: str) -> None:
+        for connection in list(self.active_connections):
             try:
                 await connection.send_text(message)
             except (RuntimeError, WebSocketDisconnect) as e:
@@ -179,13 +185,14 @@ class ConnectionManager:
                     "Falha ao enviar mensagem WebSocket. Conexão possivelmente encerrada: %s",
                     e,
                 )
+                self.disconnect(connection)
 
 
 manager = ConnectionManager()
 
 
 @app.websocket("/events")
-async def events_endpoint(websocket: WebSocket):
+async def events_endpoint(websocket: WebSocket) -> None:
     await manager.connect(websocket)
     try:
         while True:
@@ -194,7 +201,7 @@ async def events_endpoint(websocket: WebSocket):
         manager.disconnect(websocket)
 
 
-def _serialize(data):
+def _serialize(data: Any) -> Any:
     """Converte Envelopes/Devices e estruturas aninhadas em algo JSON-serializável."""
     if isinstance(data, dict):
         return {key: _serialize(value) for key, value in data.items()}
@@ -205,10 +212,10 @@ def _serialize(data):
     return data
 
 
-def make_bridge(event_name: str):
+def make_bridge(event_name: str) -> Callable[[Any], Awaitable[None]]:
     """Cria um callback que repassa eventos do EventBus para o WebSocket com um schema tipado."""
 
-    async def bridge(data):
+    async def bridge(data: Any) -> None:
         try:
             message = json.dumps({"event": event_name, "data": _serialize(data)}, default=str)
             await manager.broadcast(message)
@@ -229,7 +236,7 @@ class BifrostAPI:
         state_machine: StateMachine,
         flow_runner: FlowRunner,
         event_bus: EventBus,
-    ):
+    ) -> None:
         self.host = host
         self.port = port
         app.state.registry = registry
@@ -237,7 +244,7 @@ class BifrostAPI:
         app.state.flow_runner = flow_runner
         app.state.event_bus = event_bus
 
-    async def start(self):
+    async def start(self) -> None:
         """Inicia o servidor de forma assíncrona."""
         app.state.event_bus.subscribe(Events.Device.VALIDATED, make_bridge("message"))
         app.state.event_bus.subscribe(Events.Device.UNKNOWN, make_bridge("unknown"))

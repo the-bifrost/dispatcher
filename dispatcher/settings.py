@@ -3,9 +3,10 @@
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,17 +24,21 @@ class Settings(BaseSettings):
     # Configurações do Flow Engine
     automations_path: str = "automations.json"
 
+    # Configurações da API
+    api: dict[str, Any] = Field(default_factory=lambda: {"host": "0.0.0.0", "port": 8000})
+
     # env_file='.env' carrega as variáveis de ambiente
     # extra='allow' permite carregar tudo o que estiver no Yaml
     model_config = SettingsConfigDict(env_file=".env", extra="allow")
 
 
-def load_config_file(path: Path) -> dict:
+def load_config_file(path: Path) -> dict[str, Any]:
     if not path.is_file():
-        raise FileNotFoundError("Configuração não encontrada em: %s", path)
+        raise FileNotFoundError(f"Configuração não encontrada em: {path}")
 
     content = path.read_text(encoding="utf-8")
-    return yaml.safe_load(content) or {}
+    loaded = yaml.safe_load(content)
+    return loaded if isinstance(loaded, dict) else {}
 
 
 def load_configuration(path: Path) -> Settings:

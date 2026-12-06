@@ -21,7 +21,7 @@ from .settings import Settings
 _LOGGER = logging.getLogger(__name__)
 
 
-async def initialize_db(db_path: Path):
+async def initialize_db(db_path: Path) -> None:
     """Inicializa o banco de dados."""
     try:
         schema_sql = files("dispatcher.core.sql").joinpath("schema.sql").read_text(encoding="utf-8")
@@ -34,7 +34,7 @@ async def initialize_db(db_path: Path):
         _LOGGER.exception("Erro fatal ao inicializar banco de dados: %s", db_path)
 
 
-async def discover_protocols(config_dir: Path, settings: Settings):
+async def discover_protocols(config_dir: Path, settings: Settings, event_bus: EventBus) -> None:
     """Descobre e importa todos os protocolos, só faz setup dos que estão configurados."""
     _LOGGER.debug("Descobrindo Protocolos...")
 
@@ -64,13 +64,13 @@ async def discover_protocols(config_dir: Path, settings: Settings):
                     "Existe uma configuração para o módulo %s, inicando uma task assíncrona",
                     module_name,
                 )
-                asyncio.create_task(module.setup_protocol(config_dir, conf))
+                asyncio.create_task(module.setup_protocol(config_dir, conf, event_bus))
         else:
             _LOGGER.debug("Módulo %s não tem uma função de setup!", module_name)
     _LOGGER.info("Finalizou inicialização dos protocolos!")
 
 
-async def start(config_dir: Path, data_dir: Path, settings: Settings):
+async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
     _LOGGER.info("Inicializando a Bifrost")
 
     db_path = data_dir / settings.registry_db_path
@@ -108,7 +108,7 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings):
     history.start()
 
     # Faz a descoberta, configuração e inicialização dos protocolos
-    await discover_protocols(config_dir, settings)
+    await discover_protocols(config_dir, settings, event_bus)
 
     _LOGGER.info("Bifrost Iniciada!")
     await asyncio.Future()

@@ -1,17 +1,19 @@
 """Tipos de nó disponíveis no Flow Engine da Bifrost."""
 
 import logging
-from typing import ClassVar
+from collections.abc import Callable
+from typing import Any, ClassVar
 
+from ..utils.envelope import Envelope
 from ..utils.events import Events
 from .node import Node
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def _get_field(data: dict, path: str):
+def _get_field(data: dict[str, Any], path: str) -> Any:
     """Lê um campo de um dicionário usando notação de ponto (ex: 'sensor.temp')."""
-    value = data
+    value: Any = data
 
     for part in path.split("."):
         if isinstance(value, dict) and part in value:
@@ -25,9 +27,9 @@ def _get_field(data: dict, path: str):
 class InputNode(Node):
     """Ponto de entrada do flow. Escuta mensagens validadas de um dispositivo específico."""
 
-    async def on_event(self, data: dict):
+    async def on_event(self, data: dict[str, Any]) -> None:
         """Callback inscrito no EventBus para Device.VALIDATED."""
-        envelope = data.get("envelope")
+        envelope: Envelope | None = data.get("envelope")
 
         if not envelope:
             return
@@ -39,19 +41,23 @@ class InputNode(Node):
 
         await self.receive(data)
 
-    async def process(self, message: dict) -> dict | None:
+    async def process(self, message: dict[str, Any]) -> dict[str, Any] | None:
         return message
 
 
 class OutputNode(Node):
     """Ponto de saída do flow. Envia a mensagem para o protocolo do dispositivo destino."""
 
-    async def process(self, message: dict) -> dict | None:
+    async def process(self, message: dict[str, Any]) -> dict[str, Any] | None:
         device_id = self.config.get("device_id")
-        envelope = message.get("envelope")
+        envelope: Envelope | None = message.get("envelope")
 
         if not device_id or not envelope:
             _LOGGER.warning("OutputNode %s sem device_id/envelope configurado", self.id)
+            return None
+
+        if self.registry is None or self.event_bus is None:
+            _LOGGER.error("OutputNode %s sem registry/event_bus injetado", self.id)
             return None
 
         device = await self.registry.get_device(device_id)
@@ -73,17 +79,17 @@ class OutputNode(Node):
 class FilterNode(Node):
     """Deixa a mensagem passar somente se a condição configurada for verdadeira."""
 
-    OPERATORS: ClassVar[dict] = {
-        "eq": lambda a, b: a == b,
-        "neq": lambda a, b: a != b,
-        "gt": lambda a, b: a > b,
-        "gte": lambda a, b: a >= b,
-        "lt": lambda a, b: a < b,
-        "lte": lambda a, b: a <= b,
+    OPERATORS: ClassVar[dict[str, Callable[[Any, Any], bool]]] = {
+        "eq": lambda a, b: bool(a == b),
+        "neq": lambda a, b: bool(a != b),
+        "gt": lambda a, b: bool(a > b),
+        "gte": lambda a, b: bool(a >= b),
+        "lt": lambda a, b: bool(a < b),
+        "lte": lambda a, b: bool(a <= b),
     }
 
-    async def process(self, message: dict) -> dict | None:
-        envelope = message.get("envelope")
+    async def process(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        envelope: Envelope | None = message.get("envelope")
 
         if not envelope:
             return None
@@ -115,8 +121,8 @@ class FilterNode(Node):
 class TransformNode(Node):
     """Modifica o payload da mensagem antes de repassá-la."""
 
-    async def process(self, message: dict) -> dict | None:
-        envelope = message.get("envelope")
+    async def process(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        envelope: Envelope | None = message.get("envelope")
 
         if not envelope:
             return None
@@ -137,8 +143,8 @@ class TransformNode(Node):
 class DebugNode(Node):
     """Loga a mensagem que passa por ele, sem modificá-la."""
 
-    async def process(self, message: dict) -> dict | None:
-        envelope = message.get("envelope")
+    async def process(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        envelope: Envelope | None = message.get("envelope")
         _LOGGER.info(
             "[DEBUG %s] %s",
             self.id,

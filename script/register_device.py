@@ -6,17 +6,27 @@ import json
 from pathlib import Path
 
 from dispatcher.core.device_registry import DeviceRegistry
+from dispatcher.core.event_bus import EventBus
 from dispatcher.settings import load_configuration
+from dispatcher.start import initialize_db
 from dispatcher.utils.token import generate_token
 
 
-async def register(device_id: str, protocol: str, config_json: str):
+async def register(
+    device_id: str,
+    protocol: str,
+    config_json: str,
+    config_dir: Path = Path("config"),
+    data_dir: Path = Path("data"),
+) -> None:
     # Carrega as configurações para pegar o caminho do banco
-    config_dir = Path("config")
     settings = load_configuration(config_dir / "config.yaml")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / settings.registry_db_path
 
-    # Inicializa o Registry
-    registry = DeviceRegistry(db_path=config_dir / settings.registry_db_path)
+    # Garante que o banco existe e inicializa o Registry
+    await initialize_db(db_path)
+    registry = DeviceRegistry(db_path=db_path, event_bus=EventBus())
 
     # Gera um novo token único para o dispositivo
     token = generate_token()
@@ -44,6 +54,16 @@ if __name__ == "__main__":
     parser.add_argument("id", help="ID único do dispositivo (ex: termohigrometro-01)")
     parser.add_argument("protocol", help="Protocolo (lora, espnow, mqtt)")
     parser.add_argument("config", help='JSON com configs específicas (ex: \'{"address": "MAC"}\')')
+    parser.add_argument("-c", "--config-dir", default="config", help="Diretório de configuração")
+    parser.add_argument("-d", "--data-dir", default="data", help="Diretório de dados (SQLite)")
 
     args = parser.parse_args()
-    asyncio.run(register(args.id, args.protocol, args.config))
+    asyncio.run(
+        register(
+            args.id,
+            args.protocol,
+            args.config,
+            config_dir=Path(args.config_dir),
+            data_dir=Path(args.data_dir),
+        )
+    )

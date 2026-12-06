@@ -4,7 +4,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -18,5 +18,4 @@ class Device(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime | None = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

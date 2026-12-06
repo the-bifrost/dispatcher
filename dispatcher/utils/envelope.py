@@ -15,7 +15,7 @@ class Envelope(BaseModel):
     v: int
     src: str
     token: str
-    dst: str | None = None
+    dst: str | dict[str, Any] | None = None
     type: str
     ts: float = Field(default_factory=time)
     payload: dict[str, Any] = Field(default_factory=dict)
