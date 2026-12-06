@@ -92,3 +92,7 @@ class StateMachine:
     def get_all_states(self) -> dict[str, dict[str, Any]]:
         """Retorna o último estado conhecido de todos os dispositivos."""
         return dict(self._states)
+
+    def remove_state(self, device_id: str) -> None:
+        """Remove o estado em memória de um dispositivo excluído."""
+        self._states.pop(device_id, None)

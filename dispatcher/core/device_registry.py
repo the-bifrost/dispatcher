@@ -89,3 +89,51 @@ class DeviceRegistry:
             )
             await db.commit()
             _LOGGER.info("Dispositivo %s salvo no banco.", device_id)
+
+    async def update_device(
+        self,
+        device_id: str,
+        protocol: str | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> Device | None:
+        """Atualiza protocolo e/ou configuração de um dispositivo existente, preservando o token."""
+        updates: list[str] = []
+        params: list[Any] = []
+
+        if protocol is not None:
+            updates.append("protocol = ?")
+            params.append(protocol)
+
+        if config is not None:
+            updates.append("config = ?")
+            params.append(json.dumps(config))
+
+        if not updates:
+            return await self.get_device(device_id)
+
+        params.append(device_id)
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                f"UPDATE devices SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            await db.commit()
+            if cursor.rowcount == 0:
+                return None
+
+        _LOGGER.info("Dispositivo %s atualizado no banco.", device_id)
+        return await self.get_device(device_id)
+
+    async def delete_device(self, device_id: str) -> bool:
+        """Remove um dispositivo e seu estado persistido do banco de dados."""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+            if cursor.rowcount == 0:
+                await db.commit()
+                return False
+
+            await db.execute("DELETE FROM device_states WHERE device_id = ?", (device_id,))
+            await db.commit()
+
+        _LOGGER.info("Dispositivo %s removido do banco.", device_id)
+        return True

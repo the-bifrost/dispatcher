@@ -10,11 +10,13 @@ from typing import Any
 
 import aiosqlite
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from ..core.device_registry import DeviceRegistry
-from ..core.event_bus import EventBus
+from ..core.event_bus import EventBus, EventCallback
+from ..core.history import History
 from ..core.state_machine import StateMachine
 from ..engine.flow_runner import FlowRunner
 from ..utils.device import Device
@@ -107,6 +109,80 @@ async def register_new_device(request: Request, device: Device) -> dict[str, Any
         raise HTTPException(status_code=500, detail=f"Erro interno ao salvar: {e!s}") from e
 
 
+class DeviceUpdate(BaseModel):
+    """Campos atualizáveis de um dispositivo via API."""
+
+    protocol: str | None = Field(default=None, min_length=1)
+    config: dict[str, Any] | None = None
+
+
+@app.put("/devices/{device_id}")
+async def update_device(device_id: str, payload: DeviceUpdate, request: Request) -> dict[str, Any]:
+    """Atualiza protocolo e/ou configuração de um dispositivo existente."""
+    if payload.protocol is None and payload.config is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Informe ao menos 'protocol' ou 'config' para atualizar",
+        )
+
+    registry: DeviceRegistry = request.app.state.registry
+
+    try:
+        updated = await registry.update_device(
+            device_id=device_id,
+            protocol=payload.protocol,
+            config=payload.config,
+        )
+    except sqlite3.Error as e:
+        _LOGGER.error("Erro ao atualizar dispositivo %s via API: %s", device_id, e)
+        raise HTTPException(status_code=500, detail=f"Erro interno ao atualizar: {e!s}") from e
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Dispositivo não encontrado")
+
+    device_data = updated.model_dump(mode="json", exclude={"token"})
+    return {"message": "Dispositivo atualizado com sucesso", "device": device_data}
+
+
+@app.delete("/devices/{device_id}")
+async def delete_device(device_id: str, request: Request) -> dict[str, str]:
+    """Remove um dispositivo cadastrado do banco de dados."""
+    registry: DeviceRegistry = request.app.state.registry
+    state_machine: StateMachine = request.app.state.state_machine
+
+    try:
+        deleted = await registry.delete_device(device_id)
+    except sqlite3.Error as e:
+        _LOGGER.error("Erro ao remover dispositivo %s via API: %s", device_id, e)
+        raise HTTPException(status_code=500, detail=f"Erro interno ao remover: {e!s}") from e
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Dispositivo não encontrado")
+
+    state_machine.remove_state(device_id)
+    return {"message": "Dispositivo removido com sucesso", "device_id": device_id}
+
+
+@app.get("/history")
+async def get_history(
+    request: Request,
+    device_id: str | None = None,
+    limit: int = Query(default=100, ge=1, le=1000),
+) -> list[dict[str, Any]]:
+    """Retorna registros de histórico com filtro opcional por device_id e limite."""
+    history: History | None = getattr(request.app.state, "history", None)
+
+    try:
+        if history is not None:
+            return await history.get_history(device_id=device_id, limit=limit)
+
+        registry: DeviceRegistry = request.app.state.registry
+        return await History.query_history(registry.db_path, device_id=device_id, limit=limit)
+    except sqlite3.Error as e:
+        _LOGGER.error("Erro ao consultar histórico na API: %s", e)
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
 @app.post("/messages")
 async def send_message(envelope: Envelope, request: Request) -> dict[str, Any]:
     """Injeta comandos no barramento."""
@@ -187,6 +263,16 @@ class ConnectionManager:
                 )
                 self.disconnect(connection)
 
+    async def close_all(self) -> None:
+        """Fecha todas as conexões WebSocket ativas durante o shutdown."""
+        for connection in list(self.active_connections):
+            try:
+                await connection.close()
+            except (RuntimeError, WebSocketDisconnect):
+                pass
+            finally:
+                self.disconnect(connection)
+
 
 manager = ConnectionManager()
 
@@ -226,6 +312,13 @@ def make_bridge(event_name: str) -> Callable[[Any], Awaitable[None]]:
     return bridge
 
 
+class _ManagedUvicornServer(uvicorn.Server):
+    """Servidor Uvicorn com captura de sinais delegada ao coordenador de shutdown."""
+
+    def install_signal_handlers(self) -> None:
+        """Desabilita handlers próprios para evitar conflito com start.py."""
+
+
 # --- Classe e Inicialização ---
 class BifrostAPI:
     def __init__(
@@ -236,22 +329,58 @@ class BifrostAPI:
         state_machine: StateMachine,
         flow_runner: FlowRunner,
         event_bus: EventBus,
+        history: History | None = None,
     ) -> None:
         self.host = host
         self.port = port
+        self._event_bus = event_bus
+        self._server: uvicorn.Server | None = None
+        self._server_task: asyncio.Task[None] | None = None
+        self._bridges: list[tuple[str, EventCallback]] = []
         app.state.registry = registry
         app.state.state_machine = state_machine
         app.state.flow_runner = flow_runner
         app.state.event_bus = event_bus
+        app.state.history = history
 
     async def start(self) -> None:
         """Inicia o servidor de forma assíncrona."""
-        app.state.event_bus.subscribe(Events.Device.VALIDATED, make_bridge("message"))
-        app.state.event_bus.subscribe(Events.Device.UNKNOWN, make_bridge("unknown"))
-        app.state.event_bus.subscribe(Events.Device.STATE_CHANGED, make_bridge("state_changed"))
+        if not self._bridges:
+            bridge_specs = [
+                (Events.Device.VALIDATED, "message"),
+                (Events.Device.UNKNOWN, "unknown"),
+                (Events.Device.STATE_CHANGED, "state_changed"),
+            ]
+            for event_type, ws_event_name in bridge_specs:
+                bridge = make_bridge(ws_event_name)
+                self._event_bus.subscribe(event_type, bridge)
+                self._bridges.append((event_type, bridge))
 
         config = uvicorn.Config(app=app, host=self.host, port=self.port, log_level="warning")
-        server = uvicorn.Server(config)
+        server = _ManagedUvicornServer(config)
+        self._server = server
 
         _LOGGER.info("Core API iniciada em http://%s:%s", self.host, self.port)
-        asyncio.create_task(server.serve())
+        self._server_task = asyncio.create_task(server.serve())
+
+    async def stop(self) -> None:
+        """Encerra conexões WebSocket ativas e finaliza o servidor Uvicorn de forma limpa."""
+        for event_type, bridge in self._bridges:
+            self._event_bus.unsubscribe(event_type, bridge)
+        self._bridges.clear()
+
+        await manager.close_all()
+
+        if self._server is not None:
+            self._server.should_exit = True
+
+        if self._server_task is not None:
+            try:
+                await self._server_task
+            except asyncio.CancelledError:
+                _LOGGER.debug("Task do servidor Uvicorn cancelada durante encerramento.")
+            finally:
+                self._server_task = None
+
+        self._server = None
+        _LOGGER.info("Core API encerrada.")
