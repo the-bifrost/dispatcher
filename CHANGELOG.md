@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.0-beta.3](https://github.com/the-bifrost/dispatcher/compare/v2.0.0-beta.2...v2.0.0-beta.3) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **protocols:** use scalar physical dst on serial and sanitize outbound frames
+* sanitize envelope, migrate tokens to sha256 and structure protocol events
+
+### Features
+
+* **core:** add graceful shutdown, history endpoint and device CRUD ([f462b13](https://github.com/the-bifrost/dispatcher/commit/f462b130af6490aafde3bda840cecfd01c1b6bd2))
+* **mqtt:** add configurable topic_in and auto-reconnect with backoff ([76b51cd](https://github.com/the-bifrost/dispatcher/commit/76b51cd54d8db51243616d582d8a1931de44a6b8))
+* **onboarding:** add hybrid onboarding, pairing mode and sanitized WS events ([46b0912](https://github.com/the-bifrost/dispatcher/commit/46b091269fbc5b6754c8253430e2179a51cf80a8))
+* **protocols:** use scalar physical dst on serial and sanitize outbound frames ([0dd9540](https://github.com/the-bifrost/dispatcher/commit/0dd95404cb7b38b9e3a7dd964ce134742d7fa1c7))
+* sanitize envelope, migrate tokens to sha256 and structure protocol events ([6576fa2](https://github.com/the-bifrost/dispatcher/commit/6576fa253d14e621924bb1f596c62af4bbd3cc80))
+
 ## [2.0.0-beta.2](https://github.com/the-bifrost/dispatcher/compare/v2.0.0-beta.1...v2.0.0-beta.2) (2026-12-06)
 
 
