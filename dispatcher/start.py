@@ -1,11 +1,15 @@
 """Start Async Bifrost."""
 
 import asyncio
+import contextlib
 import importlib
+import inspect
 import logging
 import pkgutil
+import signal
 from importlib.resources import files
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 
@@ -14,6 +18,7 @@ from .core.api import BifrostAPI
 from .core.device_registry import DeviceRegistry
 from .core.event_bus import EventBus
 from .core.history import History
+from .core.onboarding import OnboardingManager
 from .core.state_machine import StateMachine
 from .engine.flow_runner import FlowRunner
 from .settings import Settings
@@ -34,9 +39,12 @@ async def initialize_db(db_path: Path) -> None:
         _LOGGER.exception("Erro fatal ao inicializar banco de dados: %s", db_path)
 
 
-async def discover_protocols(config_dir: Path, settings: Settings, event_bus: EventBus) -> None:
+async def discover_protocols(
+    config_dir: Path, settings: Settings, event_bus: EventBus
+) -> list[asyncio.Task[Any]]:
     """Descobre e importa todos os protocolos, só faz setup dos que estão configurados."""
     _LOGGER.debug("Descobrindo Protocolos...")
+    protocol_tasks: list[asyncio.Task[Any]] = []
 
     for _loader, module_name, _is_pkg in pkgutil.iter_modules(protocols.__path__):
         _LOGGER.debug("Descoberto módulo %s", module_name)
@@ -61,28 +69,97 @@ async def discover_protocols(config_dir: Path, settings: Settings, event_bus: Ev
 
             if conf:
                 _LOGGER.info(
-                    "Existe uma configuração para o módulo %s, inicando uma task assíncrona",
+                    "Existe uma configuração para o módulo %s, iniciando uma task assíncrona",
                     module_name,
                 )
-                asyncio.create_task(module.setup_protocol(config_dir, conf, event_bus))
+                task: asyncio.Task[Any] = asyncio.create_task(
+                    module.setup_protocol(config_dir, conf, event_bus),
+                    name=f"protocol:{module_name}",
+                )
+                protocol_tasks.append(task)
         else:
             _LOGGER.debug("Módulo %s não tem uma função de setup!", module_name)
+
     _LOGGER.info("Finalizou inicialização dos protocolos!")
+    return protocol_tasks
+
+
+async def _close_protocol_handle(handle: Any) -> list[asyncio.Task[Any]]:
+    """Encerra um recurso retornado por setup_protocol (task, protocolo ou transporte)."""
+    if handle is None:
+        return []
+
+    if isinstance(handle, asyncio.Task):
+        if not handle.done():
+            handle.cancel()
+        return [handle]
+
+    for method_name in ("stop", "close"):
+        method = getattr(handle, method_name, None)
+        if callable(method):
+            try:
+                outcome = method()
+                if inspect.isawaitable(outcome):
+                    await outcome
+            except Exception:
+                _LOGGER.exception("Erro ao encerrar protocolo via %s()", method_name)
+            return []
+
+    transport = getattr(handle, "transport", None)
+    if transport is not None and callable(getattr(transport, "close", None)):
+        try:
+            transport.close()
+        except Exception:
+            _LOGGER.exception("Erro ao fechar transporte de protocolo.")
+
+    return []
+
+
+async def _shutdown_protocols(protocol_tasks: list[asyncio.Task[Any]]) -> None:
+    """Cancela tasks de protocolos ativas e fecha recursos retornados no setup."""
+    pending_tasks: list[asyncio.Task[Any]] = []
+
+    for task in protocol_tasks:
+        if not task.done():
+            task.cancel()
+            pending_tasks.append(task)
+            continue
+
+        if task.cancelled():
+            continue
+
+        exc = task.exception()
+        if exc is not None:
+            _LOGGER.warning("Task de protocolo %s já havia falhado: %s", task.get_name(), exc)
+            continue
+
+        extra_tasks = await _close_protocol_handle(task.result())
+        pending_tasks.extend(extra_tasks)
+
+    if pending_tasks:
+        results = await asyncio.gather(*pending_tasks, return_exceptions=True)
+        for task, result in zip(pending_tasks, results, strict=False):
+            if isinstance(result, Exception) and not isinstance(result, asyncio.CancelledError):
+                _LOGGER.warning(
+                    "Erro ao encerrar task de protocolo %s: %s", task.get_name(), result
+                )
 
 
 async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
+    """Inicializa todos os componentes da Bifrost e aguarda sinal de encerramento."""
     _LOGGER.info("Inicializando a Bifrost")
 
     db_path = data_dir / settings.registry_db_path
 
-    # inicializa o barramento de eventos
+    # Inicializa o barramento de eventos
     event_bus = EventBus()
 
     # Inicializa o banco de dados SQLite
     await initialize_db(db_path=db_path)
 
-    # Inicializa o registro de dispositivos
-    registry = DeviceRegistry(db_path, event_bus)
+    # Inicializa o gerenciador de onboarding e o registro de dispositivos
+    onboarding = OnboardingManager()
+    registry = DeviceRegistry(db_path, event_bus, onboarding=onboarding)
 
     # Inicializa a state machine e restaura o último estado conhecido de cada dispositivo
     state_machine = StateMachine(db_path, event_bus)
@@ -92,6 +169,10 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
     flow_runner = FlowRunner(config_dir / settings.automations_path, registry, event_bus)
     await flow_runner.start()
 
+    # Inicia o histórico via SQLite
+    history = History(db_path, event_bus)
+    history.start()
+
     # Inicia a API
     api = BifrostAPI(
         host=settings.api.get("host", "0.0.0.0"),
@@ -100,15 +181,45 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
         state_machine=state_machine,
         flow_runner=flow_runner,
         event_bus=event_bus,
+        history=history,
+        onboarding=onboarding,
     )
     await api.start()
 
-    # Inicia o histório via SQLite
-    history = History(db_path, event_bus)
-    history.start()
-
     # Faz a descoberta, configuração e inicialização dos protocolos
-    await discover_protocols(config_dir, settings, event_bus)
+    protocol_tasks = await discover_protocols(config_dir, settings, event_bus)
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def _request_shutdown(sig_name: str) -> None:
+        if not stop_event.is_set():
+            _LOGGER.info("Sinal %s recebido. Iniciando shutdown gracioso...", sig_name)
+            stop_event.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_shutdown, sig.name)
+        except NotImplementedError:
+            _LOGGER.debug("add_signal_handler não suportado para %s neste ambiente.", sig.name)
 
     _LOGGER.info("Bifrost Iniciada!")
-    await asyncio.Future()
+    try:
+        await stop_event.wait()
+    except asyncio.CancelledError:
+        _LOGGER.info("Execução cancelada. Iniciando shutdown gracioso...")
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(NotImplementedError):
+                loop.remove_signal_handler(sig)
+
+        _LOGGER.info("Encerrando protocolos...")
+        await _shutdown_protocols(protocol_tasks)
+
+        _LOGGER.info("Encerrando API...")
+        await api.stop()
+
+        _LOGGER.info("Encerrando History...")
+        await history.stop()
+
+        _LOGGER.info("Shutdown gracioso concluído.")

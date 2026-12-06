@@ -11,6 +11,9 @@ mqtt:
   port: 1883
   username: "mqttuser"
   password: "mqttpass"
+  topic_in: "bifrost/+/data"
+  reconnect_initial_delay: 1.0
+  reconnect_max_delay: 60.0
 
 # lora:
 #   port: "/dev/ttyUSB0"

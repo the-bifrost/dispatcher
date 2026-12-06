@@ -6,7 +6,11 @@ from dispatcher.core.device_registry import DeviceRegistry
 from dispatcher.core.event_bus import EventBus
 from dispatcher.engine.flow_runner import FlowRunner
 from dispatcher.utils.envelope import Envelope
-from dispatcher.utils.events import Events
+from dispatcher.utils.events import Events, ProtocolMessageEvent
+
+
+def _wrap(envelope: Envelope, protocol: str = "espnow") -> ProtocolMessageEvent:
+    return {"envelope": envelope, "protocol": protocol, "meta": {}}
 
 
 async def test_flow_pipeline_routes_filtered_and_transformed_message(
@@ -55,7 +59,7 @@ async def test_flow_pipeline_routes_filtered_and_transformed_message(
         type="telemetry",
         payload={"sensor": {"temp": 24}},
     )
-    await event_bus.publish(Events.Protocol.RECEIVED, cold)
+    await event_bus.publish(Events.Protocol.RECEIVED, _wrap(cold))
     await event_bus.wait_idle()
     assert sent == []
 
@@ -67,11 +71,12 @@ async def test_flow_pipeline_routes_filtered_and_transformed_message(
         type="telemetry",
         payload={"sensor": {"temp": 33}},
     )
-    await event_bus.publish(Events.Protocol.RECEIVED, hot)
+    await event_bus.publish(Events.Protocol.RECEIVED, _wrap(hot))
     await event_bus.wait_idle()
 
     assert len(sent) == 1
     assert sent[0]["device"].id == "ac_sala"
+    assert sent[0]["envelope"].token is None
     assert sent[0]["envelope"].payload["power"] == "on"
     assert sent[0]["envelope"].payload["measured"] == 33
 
@@ -102,7 +107,7 @@ async def test_flow_reload_unsubscribes_previous_input_nodes(
     await flow_runner.save_and_reload(flow)
 
     env = Envelope(v=1, src="sensor_a", token="tok-a", type="ping", payload={})
-    await event_bus.publish(Events.Protocol.RECEIVED, env)
+    await event_bus.publish(Events.Protocol.RECEIVED, _wrap(env))
     await event_bus.wait_idle()
 
     assert len(sent) == 1

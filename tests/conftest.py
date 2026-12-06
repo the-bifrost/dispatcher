@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from dispatcher.core.api import BifrostAPI, app
 from dispatcher.core.device_registry import DeviceRegistry
 from dispatcher.core.event_bus import EventBus
+from dispatcher.core.onboarding import OnboardingManager
 from dispatcher.core.state_machine import StateMachine
 from dispatcher.engine.flow_runner import FlowRunner
 from dispatcher.start import initialize_db
@@ -27,8 +28,13 @@ async def db_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def registry(db_path: Path, event_bus: EventBus) -> DeviceRegistry:
-    return DeviceRegistry(db_path, event_bus)
+def onboarding() -> OnboardingManager:
+    return OnboardingManager()
+
+
+@pytest.fixture
+def registry(db_path: Path, event_bus: EventBus, onboarding: OnboardingManager) -> DeviceRegistry:
+    return DeviceRegistry(db_path, event_bus, onboarding=onboarding)
 
 
 @pytest.fixture
@@ -52,6 +58,7 @@ def api_client(
     state_machine: StateMachine,
     flow_runner: FlowRunner,
     event_bus: EventBus,
+    onboarding: OnboardingManager,
 ) -> Any:
     BifrostAPI(
         host="127.0.0.1",
@@ -60,6 +67,7 @@ def api_client(
         state_machine=state_machine,
         flow_runner=flow_runner,
         event_bus=event_bus,
+        onboarding=onboarding,
     )
     with TestClient(app) as client:
         yield client

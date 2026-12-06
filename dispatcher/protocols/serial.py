@@ -7,7 +7,7 @@ from typing import Any, cast
 from ..core.event_bus import EventBus
 from ..utils.device import Device
 from ..utils.envelope import Envelope, parse_envelope
-from ..utils.events import Events
+from ..utils.events import Events, ProtocolMessageEvent
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,8 +50,18 @@ class BaseSerialProtocol(asyncio.Protocol):
                 if decoded_line:
                     envelope = parse_envelope(decoded_line)
 
-                    if envelope:
-                        self.event_bus.publish_soon(Events.Protocol.RECEIVED, envelope)
+                    if envelope is not None:
+                        port = (
+                            self.transport.get_extra_info("name")
+                            if self.transport is not None
+                            else None
+                        )
+                        event: ProtocolMessageEvent = {
+                            "envelope": envelope,
+                            "protocol": self.protocol_name.lower(),
+                            "meta": {"port": port},
+                        }
+                        self.event_bus.publish_soon(Events.Protocol.RECEIVED, event)
 
                     else:
                         _LOGGER.warning(
@@ -60,21 +70,57 @@ class BaseSerialProtocol(asyncio.Protocol):
                             decoded_line,
                         )
 
+    def _resolve_dst(self, device: Device) -> str | int | None:
+        """Resolve o endereço físico escalar a partir de device.config['address']."""
+        address = device.config.get("address")
+        if isinstance(address, bool):
+            return None
+        if isinstance(address, int):
+            return address
+        if isinstance(address, str):
+            stripped = address.strip()
+            if stripped:
+                return stripped
+        return None
+
     async def handle_event(self, data: dict[str, Any]) -> None:
         """Recebe dados do EventBus e envia para a Serial."""
-
         envelope: Envelope | None = data.get("envelope")
         device: Device | None = data.get("device")
 
-        if not envelope or not device:
-            _LOGGER.warning("Dados incompletos para roteamento: %s", data)
+        if envelope is None or device is None:
+            _LOGGER.warning("[%s] Dados incompletos para roteamento serial.", self.protocol_name)
             return
 
-        outbound = envelope.model_copy(update={"dst": device.config})
+        dst = self._resolve_dst(device)
+        if dst is None:
+            _LOGGER.warning(
+                "[%s] Dispositivo '%s' sem 'address' válido em config; mensagem descartada.",
+                self.protocol_name,
+                device.id,
+            )
+            return
 
-        if self.transport:
-            message = outbound.model_dump_json() + "\n"
-            self.transport.write(message.encode())
+        if self.transport is None:
+            _LOGGER.warning(
+                "[%s] Porta serial desconectada; mensagem para '%s' não enviada.",
+                self.protocol_name,
+                device.id,
+            )
+            return
+
+        outbound = envelope.model_copy(update={"dst": dst})
+        message = outbound.model_dump_json(exclude={"token"}, exclude_none=True) + "\n"
+        self.transport.write(message.encode())
+
+        if outbound.type == "provision":
+            _LOGGER.debug(
+                "[%s] Provisionamento enviado via serial para '%s' (dst=%s)",
+                self.protocol_name,
+                device.id,
+                dst,
+            )
+        else:
             _LOGGER.debug("[%s] Enviado via serial: %s", self.protocol_name, message.strip())
 
     def connection_lost(self, exc: Exception | None) -> None:
