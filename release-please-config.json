@@ -4,9 +4,6 @@
   "packages": {
     ".": {
       "release-type": "python",
-      "versioning": "prerelease",
-      "prerelease": true,
-      "prerelease-type": "beta",
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": true
     }
