@@ -1,6 +1,7 @@
 """Dispatcher API."""
 
 import asyncio
+import hmac
 import json
 import logging
 import sqlite3
@@ -10,7 +11,16 @@ from typing import Any
 
 import aiosqlite
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -20,6 +30,7 @@ from ..core.history import History
 from ..core.onboarding import DEFAULT_PAIRING_TTL_SECONDS, OnboardingManager
 from ..core.state_machine import StateMachine
 from ..engine.flow_runner import FlowRunner
+from ..engine.schema import FlowValidationError
 from ..utils.device import Device
 from ..utils.envelope import Envelope
 from ..utils.events import Events, ProtocolMessageEvent
@@ -35,24 +46,52 @@ def _get_version() -> str:
         return "0.0.0-dev"
 
 
-app = FastAPI(title="Bifrost API", version=_get_version())
+def _extract_bearer_token(authorization: str | None) -> str | None:
+    """Extrai o token de um header Authorization: Bearer <token>."""
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    stripped = token.strip()
+    return stripped or None
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+def _is_valid_api_key(provided: str | None, configured: str | None) -> bool:
+    """Valida a API Key em tempo constante; libera acesso quando não configurada."""
+    if not configured:
+        return True
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, configured)
 
 
-# --- Rotas da API ---
-@app.get("/")
+async def verify_api_key(request: Request) -> None:
+    """Dependency FastAPI para validar X-API-Key ou Authorization: Bearer."""
+    configured: str | None = getattr(request.app.state, "api_key", None)
+    if not configured:
+        return
+
+    provided = request.headers.get("X-API-Key") or _extract_bearer_token(
+        request.headers.get("Authorization")
+    )
+    if not _is_valid_api_key(provided, configured):
+        raise HTTPException(status_code=401, detail="API Key inválida ou ausente")
+
+
+public_router = APIRouter()
+protected_router = APIRouter(dependencies=[Depends(verify_api_key)])
+
+
+# --- Rotas Públicas ---
+@public_router.get("/")
 async def root() -> dict[str, str]:
+    """Healthcheck público da Bifrost API."""
     return {"status": "online", "system": "Bifrost Dispatcher"}
 
 
-@app.get("/devices")
+# --- Rotas Protegidas da API ---
+@protected_router.get("/devices")
 async def get_devices(request: Request) -> list[dict[str, Any]]:
     """Lista dispositivos usando a instância do registry injetada no app.state."""
     registry: DeviceRegistry = request.app.state.registry
@@ -83,7 +122,7 @@ async def get_devices(request: Request) -> list[dict[str, Any]]:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@app.post("/devices", status_code=201)
+@protected_router.post("/devices", status_code=201)
 async def register_new_device(request: Request, device: Device) -> dict[str, Any]:
     """Cadastra um novo dispositivo no banco de dados e retorna o token uma única vez."""
     registry: DeviceRegistry = request.app.state.registry
@@ -124,7 +163,7 @@ class DeviceUpdate(BaseModel):
     config: dict[str, Any] | None = None
 
 
-@app.put("/devices/{device_id}")
+@protected_router.put("/devices/{device_id}")
 async def update_device(device_id: str, payload: DeviceUpdate, request: Request) -> dict[str, Any]:
     """Atualiza protocolo e/ou configuração de um dispositivo existente."""
     if payload.protocol is None and payload.config is None:
@@ -152,7 +191,7 @@ async def update_device(device_id: str, payload: DeviceUpdate, request: Request)
     return {"message": "Dispositivo atualizado com sucesso", "device": device_data}
 
 
-@app.delete("/devices/{device_id}")
+@protected_router.delete("/devices/{device_id}")
 async def delete_device(device_id: str, request: Request) -> dict[str, str]:
     """Remove um dispositivo cadastrado do banco de dados."""
     registry: DeviceRegistry = request.app.state.registry
@@ -171,7 +210,7 @@ async def delete_device(device_id: str, request: Request) -> dict[str, str]:
     return {"message": "Dispositivo removido com sucesso", "device_id": device_id}
 
 
-@app.get("/history")
+@protected_router.get("/history")
 async def get_history(
     request: Request,
     device_id: str | None = None,
@@ -191,7 +230,7 @@ async def get_history(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@app.post("/messages")
+@protected_router.post("/messages")
 async def send_message(envelope: Envelope, request: Request) -> dict[str, Any]:
     """Injeta comandos no barramento."""
     event_bus: EventBus = request.app.state.event_bus
@@ -257,14 +296,14 @@ def _validate_protocol_config(protocol: str, config: dict[str, Any]) -> None:
             )
 
 
-@app.get("/onboarding/pairing")
+@protected_router.get("/onboarding/pairing")
 async def get_pairing_status(request: Request) -> dict[str, Any]:
     """Retorna o estado atual da janela de pairing."""
     onboarding: OnboardingManager = request.app.state.onboarding
     return onboarding.get_pairing_status()
 
 
-@app.post("/onboarding/pairing")
+@protected_router.post("/onboarding/pairing")
 async def set_pairing_status(payload: PairingToggleRequest, request: Request) -> dict[str, Any]:
     """Ativa (com TTL) ou desativa o modo pairing."""
     onboarding: OnboardingManager = request.app.state.onboarding
@@ -273,14 +312,14 @@ async def set_pairing_status(payload: PairingToggleRequest, request: Request) ->
     return onboarding.disable_pairing()
 
 
-@app.get("/onboarding/pending")
+@protected_router.get("/onboarding/pending")
 async def list_pending_devices(request: Request) -> list[dict[str, Any]]:
     """Lista os dispositivos descobertos que ainda aguardam aprovação."""
     onboarding: OnboardingManager = request.app.state.onboarding
     return [item.model_dump(mode="json") for item in onboarding.list_pending()]
 
 
-@app.post("/onboarding/pending/{device_id}/approve", status_code=201)
+@protected_router.post("/onboarding/pending/{device_id}/approve", status_code=201)
 async def approve_pending_device(
     device_id: str,
     request: Request,
@@ -348,7 +387,7 @@ async def approve_pending_device(
     }
 
 
-@app.delete("/onboarding/pending/{device_id}")
+@protected_router.delete("/onboarding/pending/{device_id}")
 async def delete_pending_device(device_id: str, request: Request) -> dict[str, str]:
     """Remove um dispositivo da lista de pendentes sem aprová-lo."""
     onboarding: OnboardingManager = request.app.state.onboarding
@@ -360,14 +399,14 @@ async def delete_pending_device(device_id: str, request: Request) -> dict[str, s
 # --- Estados dos dispositivos ---
 
 
-@app.get("/states")
+@protected_router.get("/states")
 async def get_states(request: Request) -> dict[str, dict[str, Any]]:
     """Retorna o último estado conhecido de todos os dispositivos."""
     state_machine: StateMachine = request.app.state.state_machine
     return state_machine.get_all_states()
 
 
-@app.get("/states/{device_id}")
+@protected_router.get("/states/{device_id}")
 async def get_device_state(device_id: str, request: Request) -> dict[str, Any]:
     """Retorna o último estado conhecido de um dispositivo."""
     state_machine: StateMachine = request.app.state.state_machine
@@ -382,20 +421,23 @@ async def get_device_state(device_id: str, request: Request) -> dict[str, Any]:
 # --- Automações (Flow Engine) ---
 
 
-@app.get("/automations")
+@protected_router.get("/automations")
 async def get_automations(request: Request) -> dict[str, Any]:
     """Retorna o flow de automações atualmente carregado."""
     flow_runner: FlowRunner = request.app.state.flow_runner
     return flow_runner.get_flow()
 
 
-@app.post("/automations")
+@protected_router.post("/automations")
 async def update_automations(flow: dict[str, Any], request: Request) -> dict[str, Any]:
-    """Salva um novo flow de automações e recarrega o engine sem reiniciar a Bifrost."""
+    """Valida, salva um novo documento de automações e recarrega o engine sem reiniciar."""
     flow_runner: FlowRunner = request.app.state.flow_runner
 
     try:
         await flow_runner.save_and_reload(flow)
+    except FlowValidationError as e:
+        _LOGGER.warning("Documento de automações rejeitado: %s", e)
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except (OSError, ValueError) as e:
         _LOGGER.error("Erro ao salvar automações: %s", e)
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -441,14 +483,47 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
-@app.websocket("/events")
+@public_router.websocket("/events")
 async def events_endpoint(websocket: WebSocket) -> None:
+    """Canal WebSocket de eventos em tempo real com autenticação opcional por API Key."""
+    configured_key: str | None = getattr(websocket.app.state, "api_key", None)
+    if configured_key:
+        provided = (
+            websocket.query_params.get("api_key")
+            or websocket.headers.get("x-api-key")
+            or _extract_bearer_token(websocket.headers.get("authorization"))
+        )
+        if not _is_valid_api_key(provided, configured_key):
+            await websocket.close(code=1008, reason="Unauthorized")
+            return
+
     await manager.connect(websocket)
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(websocket)
+
+
+def create_app(cors_origins: list[str] | None = None) -> FastAPI:
+    """Cria uma instância FastAPI configurada com CORS e rotas da Bifrost API."""
+    origins = list(cors_origins) if cors_origins else ["*"]
+    allow_credentials = "*" not in origins
+
+    instance = FastAPI(title="Bifrost API", version=_get_version())
+    instance.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=allow_credentials,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    instance.include_router(public_router)
+    instance.include_router(protected_router)
+    return instance
+
+
+app = create_app()
 
 
 def _serialize(data: Any) -> Any:
@@ -498,22 +573,37 @@ class BifrostAPI:
         event_bus: EventBus,
         history: History | None = None,
         onboarding: OnboardingManager | None = None,
+        api_key: str | None = None,
+        cors_origins: list[str] | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self._event_bus = event_bus
+        self._api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+        self._cors_origins = list(cors_origins) if cors_origins else None
         self._server: uvicorn.Server | None = None
         self._server_task: asyncio.Task[None] | None = None
         self._bridges: list[tuple[str, EventCallback]] = []
-        app.state.registry = registry
-        app.state.state_machine = state_machine
-        app.state.flow_runner = flow_runner
-        app.state.event_bus = event_bus
-        app.state.history = history
-        app.state.onboarding = onboarding if onboarding is not None else OnboardingManager()
+        self.app = create_app(cors_origins=self._cors_origins)
+
+        resolved_onboarding = onboarding if onboarding is not None else OnboardingManager()
+        for target_app in (self.app, app):
+            target_app.state.registry = registry
+            target_app.state.state_machine = state_machine
+            target_app.state.flow_runner = flow_runner
+            target_app.state.event_bus = event_bus
+            target_app.state.history = history
+            target_app.state.onboarding = resolved_onboarding
+            target_app.state.api_key = self._api_key
 
     async def start(self) -> None:
         """Inicia o servidor de forma assíncrona."""
+        if self._api_key is None:
+            _LOGGER.warning(
+                "BifrostAPI iniciada SEM API Key configurada (modo dev aberto). "
+                "Defina api.api_key ou API_KEY em produção."
+            )
+
         if not self._bridges:
             bridge_specs = [
                 (Events.Device.VALIDATED, "message"),
@@ -521,13 +611,14 @@ class BifrostAPI:
                 (Events.Device.DISCOVERED, "device_discovered"),
                 (Events.Device.UNREGISTERED, "device_unregistered"),
                 (Events.Device.AUTH_FAILED, "auth_failed"),
+                (Events.Flow.DEBUG, "debug"),
             ]
             for event_type, ws_event_name in bridge_specs:
                 bridge = make_bridge(ws_event_name)
                 self._event_bus.subscribe(event_type, bridge)
                 self._bridges.append((event_type, bridge))
 
-        config = uvicorn.Config(app=app, host=self.host, port=self.port, log_level="warning")
+        config = uvicorn.Config(app=self.app, host=self.host, port=self.port, log_level="warning")
         server = _ManagedUvicornServer(config)
         self._server = server
 
