@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from dispatcher.core.api import BifrostAPI, app
+from dispatcher.core.api import BifrostAPI
 from dispatcher.core.device_registry import DeviceRegistry
 from dispatcher.core.event_bus import EventBus
 from dispatcher.core.onboarding import OnboardingManager
@@ -60,7 +60,7 @@ def api_client(
     event_bus: EventBus,
     onboarding: OnboardingManager,
 ) -> Any:
-    BifrostAPI(
+    api = BifrostAPI(
         host="127.0.0.1",
         port=8000,
         registry=registry,
@@ -69,5 +69,5 @@ def api_client(
         event_bus=event_bus,
         onboarding=onboarding,
     )
-    with TestClient(app) as client:
+    with TestClient(api.app) as client:
         yield client

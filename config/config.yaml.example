@@ -5,6 +5,9 @@ automations_path: "automations.json"
 api:
   host: "0.0.0.0"
   port: 8000
+  # api_key: "troque-por-uma-chave-forte"
+  # cors_origins:
+  #   - "http://localhost:5173"
 
 mqtt:
   host: "localhost"
@@ -18,7 +21,11 @@ mqtt:
 # lora:
 #   port: "/dev/ttyUSB0"
 #   baudrate: 9600
+#   reconnect_initial_delay: 1.0
+#   reconnect_max_delay: 60.0
 
 # espnow:
 #   port: "/dev/ttyUSB0"
 #   baudrate: 9600
+#   reconnect_initial_delay: 1.0
+#   reconnect_max_delay: 60.0

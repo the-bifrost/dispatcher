@@ -183,6 +183,8 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
         event_bus=event_bus,
         history=history,
         onboarding=onboarding,
+        api_key=settings.get_api_key(),
+        cors_origins=settings.get_cors_origins(),
     )
     await api.start()
 
@@ -215,6 +217,9 @@ async def start(config_dir: Path, data_dir: Path, settings: Settings) -> None:
 
         _LOGGER.info("Encerrando protocolos...")
         await _shutdown_protocols(protocol_tasks)
+
+        _LOGGER.info("Encerrando FlowRunner...")
+        await flow_runner.stop()
 
         _LOGGER.info("Encerrando API...")
         await api.stop()

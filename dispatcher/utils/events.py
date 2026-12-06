@@ -30,3 +30,8 @@ class Events:
         UNREGISTERED = "device.unregistered"
         AUTH_FAILED = "device.auth_failed"
         STATE_CHANGED = "device.state_changed"
+
+    class Flow:
+        """Eventos emitidos pelo Flow Engine."""
+
+        DEBUG = "flow.debug"

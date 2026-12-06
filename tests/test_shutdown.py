@@ -95,6 +95,7 @@ async def test_bifrost_api_start_stop_unsubscribes_bridges_idempotently(
         Events.Device.DISCOVERED,
         Events.Device.UNREGISTERED,
         Events.Device.AUTH_FAILED,
+        Events.Flow.DEBUG,
     )
     baseline = {topic: len(event_bus._listeners[topic]) for topic in topics}
 

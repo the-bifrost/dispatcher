@@ -1,5 +1,6 @@
 """Testes dos protocolos seriais (BaseSerialProtocol, EspNow e LoRa)."""
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from dispatcher.core.event_bus import EventBus
 from dispatcher.protocols import espnow, lora
+from dispatcher.protocols import serial as serial_mod
 from dispatcher.protocols.espnow import EspNowProtocol
 from dispatcher.protocols.lora import LoraProtocol
 from dispatcher.protocols.serial import BaseSerialProtocol
@@ -27,6 +29,9 @@ class FakeTransport:
 
     def write(self, data: bytes) -> None:
         self.written.append(data)
+
+    def close(self) -> None:
+        return None
 
 
 async def test_serial_buffers_fragmented_lines_and_ignores_invalid_json(
@@ -204,24 +209,33 @@ async def test_serial_protocol_setup_injects_event_bus(
     expected_name: str,
 ) -> None:
     created_protocol: list[BaseSerialProtocol] = []
+    connected = asyncio.Event()
 
     async def fake_create_serial_connection(
         _loop: Any, protocol_factory: Any, port: str, baudrate: int
     ) -> tuple[FakeTransport, BaseSerialProtocol]:
+        transport = FakeTransport()
         proto = protocol_factory()
+        proto.connection_made(transport)
         created_protocol.append(proto)
-        return FakeTransport(), proto
+        connected.set()
+        return transport, proto
 
     monkeypatch.setattr(
-        module.serial_asyncio,
+        serial_mod.serial_asyncio,
         "create_serial_connection",
         AsyncMock(side_effect=fake_create_serial_connection),
     )
 
-    result = await module.setup_protocol(
-        tmp_path, {"port": "/dev/ttyUSB0", "baudrate": 115200}, event_bus
+    task = asyncio.create_task(
+        module.setup_protocol(tmp_path, {"port": "/dev/ttyUSB0", "baudrate": 115200}, event_bus)
     )
+    await asyncio.wait_for(connected.wait(), timeout=2.0)
 
-    assert result is created_protocol[0]
-    assert result.protocol_name == expected_name
-    assert result.event_bus is event_bus
+    assert len(created_protocol) == 1
+    assert created_protocol[0].protocol_name == expected_name
+    assert created_protocol[0].event_bus is event_bus
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

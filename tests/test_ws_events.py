@@ -22,6 +22,7 @@ def ws_client(api_client: TestClient, event_bus: EventBus) -> Iterator[TestClien
         (Events.Device.DISCOVERED, make_bridge("device_discovered")),
         (Events.Device.UNREGISTERED, make_bridge("device_unregistered")),
         (Events.Device.AUTH_FAILED, make_bridge("auth_failed")),
+        (Events.Flow.DEBUG, make_bridge("debug")),
     ]
     for event_type, callback in bridges:
         event_bus.subscribe(event_type, callback)
